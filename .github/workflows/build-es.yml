@@ -15,7 +15,8 @@
 #   1. 基础层 es-base:<variant> 先落地，再作为 BASE_IMAGE 喂给 es.Dockerfile
 #      —— 优先从 GHCR 复用，没有再本地构建，兼顾速度与正确性
 #   2. UOS 1070a 是 glibc 2.28，跑不了 ES 8.19/9.5 自带的 JDK 27，
-#      该组合自动下载 Temurin 21 并通过 JDK_TARBALL 替换（矩阵里的 jdk21 标志）
+#      该组合自动下载 Temurin 25 并通过 JDK_TARBALL 替换（矩阵里的 jdk 字段）
+#      注意不能用 JDK 21：8.19.26 的 entitlement 插桩在 21 上启动即崩
 #   3. 构建完必须真启动一次容器并校验 version.number —— 只看 docker build 成功
 #      是不够的，glibc 不匹配的镜像能构建成功但一启动就挂
 #   4. 版本号唯一来源是 versions.env，workflow 不写死任何版本
@@ -52,15 +53,21 @@ on:
       platform:
         description: '目标平台，单值（arm64 构建会加 -arm64 tag 后缀）'
         default: 'linux/amd64'
+      jdk_major:
+        description: 'UOS 上替换用 JDK 大版本：auto / none / 21 / 24 / 25（none = 用自带 JDK）'
+        default: 'auto'
 
 # GHCR 推送需要 packages:write；GITHUB_TOKEN 足够，无需额外 PAT
 permissions:
   contents: read
   packages: write
 
-# 同一分支连续 push 时取消上一轮，避免排队
+# 同一分支连续 push 时取消上一轮，避免排队。
+# 手动 dispatch 要把 series / jdk_major / variants 带上，否则两个并发的实验
+# 会落进同一个并发组互相取消（踩过：jdk_major=none 的验证被 25 的那轮杀掉）。
 concurrency:
-  group: es-build-${{ github.ref }}
+  group: >-
+    es-build-${{ github.ref }}-${{ inputs.series || 'auto' }}-${{ inputs.jdk_major || 'auto' }}-${{ inputs.variants || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -116,6 +123,7 @@ jobs:
             PLATFORM="${{ inputs.platform }}"
             PUSH_IN="${{ inputs.push }}"
             REBUILD_BASE="${{ inputs.rebuild_base }}"
+            JDK_MAJOR="${{ inputs.jdk_major }}"
           else
             # push 事件：分支名就是系列名
             REQ="${{ github.ref_name }}"
@@ -123,6 +131,7 @@ jobs:
             PLATFORM="linux/amd64"
             PUSH_IN="true"
             REBUILD_BASE="false"
+            JDK_MAJOR="auto"
           fi
 
           case "$PUSH_IN" in true|True) PUSH_JSON=true ;; *) PUSH_JSON=false ;; esac
@@ -152,10 +161,22 @@ jobs:
                 uos|kylin) ;;
                 *) echo "::warning::跳过未知变体 '$v'（只支持 uos / kylin）"; continue ;;
               esac
-              # UOS 1070a = glibc 2.28，跑不了 8.19/9.5 自带的 JDK 27，必须换 Temurin 21
-              JDK21=false
-              if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JDK21=true; fi
-              ENTRIES="${ENTRIES}${SEP}{\"series\":\"$s\",\"version\":\"$ver\",\"variant\":\"$v\",\"jdk21\":$JDK21,\"platform\":\"$PLATFORM\",\"push\":$PUSH_JSON,\"rebuild_base\":$REBUILD_JSON}"
+              # 是否替换 bundled JDK，以及换成哪个大版本。
+              # UOS 1070a 是 glibc 2.28，跑不了 8.19/9.5 自带的 JDK 27
+              # （27 要求 glibc >= 2.34），所以要换成 Temurin。
+              # 为什么是 25 而不是 21：8.19.26 的 entitlement 插桩对 JDK 21 有
+              # mismatch，起来就抛
+              #   NotEntitledException: component [(server)],
+              #   class [IsoCalendarDataProvider],
+              #   operation [java.util.spi.CalendarDataProvider.<init>()]
+              # 实测 Temurin 25 在 UOS 上构建 + 启动都正常（冒烟测试通过）。
+              JDK_VER=""
+              case "$JDK_MAJOR" in
+                none)     JDK_VER="" ;;
+                21|24|25) JDK_VER="$JDK_MAJOR" ;;
+                *)        if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JDK_VER="25"; fi ;;
+              esac
+              ENTRIES="${ENTRIES}${SEP}{\"series\":\"$s\",\"version\":\"$ver\",\"variant\":\"$v\",\"jdk\":\"$JDK_VER\",\"platform\":\"$PLATFORM\",\"push\":$PUSH_JSON,\"rebuild_base\":$REBUILD_JSON}"
               SEP=","
             done
           done
@@ -167,13 +188,18 @@ jobs:
           {
             echo "### 构建计划"
             echo
-            echo "| 系列 | 版本 | 变体 | 替换 JDK21 | 平台 | 推送 |"
+            echo "| 系列 | 版本 | 变体 | 替换 JDK | 平台 | 推送 |"
             echo "| --- | --- | --- | --- | --- | --- |"
             for s in $SERIES_LIST; do
               for v in $(echo "$VARIANTS" | tr ',' ' '); do
                 case "$v" in uos|kylin) ;; *) continue ;; esac
-                j=false; [ "$v" = "uos" ] && [ "$s" != "7.17" ] && j=true
-                echo "| $s | ${VER[$s]} | $v | $j | $PLATFORM | $PUSH_JSON |"
+                JV=""
+                case "$JDK_MAJOR" in
+                  none)     JV="" ;;
+                  21|24|25) JV="$JDK_MAJOR" ;;
+                  *)        if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JV="25"; fi ;;
+                esac
+                echo "| $s | ${VER[$s]} | $v | ${JV:-自带} | $PLATFORM | $PUSH_JSON |"
               done
             done
           } >> "$GITHUB_STEP_SUMMARY"
@@ -250,11 +276,11 @@ jobs:
           echo "image_id=$(docker image inspect "$LOCAL" --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------------
-      # UOS + 8.19/9.5：下载 Temurin 21 塞进 vendor/，由 Dockerfile 的
-      # JDK_TARBALL 覆盖 bundled JDK 27（27 要求 glibc >= 2.34，UOS 只有 2.28）
+      # UOS + 8.19/9.5：下载 Temurin 塞进 vendor/，由 Dockerfile 的 JDK_TARBALL
+      # 覆盖 bundled JDK 27（27 要求 glibc >= 2.34，UOS 只有 2.28）
       # ---------------------------------------------------------------------
-      - name: 准备替换用 JDK 21（仅 UOS + 8.x/9.x）
-        if: matrix.jdk21
+      - name: 准备替换用 JDK ${{ matrix.jdk }}（仅 UOS + 8.x/9.x）
+        if: matrix.jdk != ''
         id: jdk
         run: |
           set -euo pipefail
@@ -262,9 +288,10 @@ jobs:
             *arm64*|*aarch64*) ARCH="aarch64" ;;
             *)                 ARCH="x64" ;;
           esac
-          FILE="OpenJDK21U-jdk_${ARCH}_linux_hotspot.tar.gz"
-          URL="https://api.adoptium.net/v3/binary/latest/21/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse"
-          echo "==> 下载 Temurin 21（${ARCH}）"
+          MAJOR="${{ matrix.jdk }}"
+          FILE="OpenJDK${MAJOR}U-jdk_${ARCH}_linux_hotspot.tar.gz"
+          URL="https://api.adoptium.net/v3/binary/latest/${MAJOR}/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse"
+          echo "==> 下载 Temurin ${MAJOR}（${ARCH}）"
           # --http1.1 + --retry-all-errors：Adoptium 走 HTTP/2 时偶发
           # "stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)"，
           # 而 --retry 默认不重试这类错误，不显式加上就一次断流直接失败。
@@ -294,7 +321,7 @@ jobs:
             --build-arg "ES_SERIES=${SERIES}"
             --build-arg "ES_VERSION=${VERSION}"
           )
-          if [ "${{ matrix.jdk21 }}" = "true" ]; then
+          if [ -n "${{ matrix.jdk }}" ]; then
             ARGS+=(--build-arg "JDK_TARBALL=${{ steps.jdk.outputs.file }}")
           fi
 
@@ -398,7 +425,7 @@ jobs:
             echo
             echo "- 系列：${SERIES}"
             echo "- 平台：${PLATFORM}"
-            echo "- 替换 JDK21：${{ matrix.jdk21 }}"
+            echo "- 替换 JDK：${{ matrix.jdk == '' && '自带（不替换）' || matrix.jdk }}"
             echo "- 基础层来源：${{ steps.base.outputs.source }}"
             echo "- 镜像大小：$(cat /tmp/size.txt 2>/dev/null || echo '未产出')"
             echo "- 结果：${{ job.status }}"
