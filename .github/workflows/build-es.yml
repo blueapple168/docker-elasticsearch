@@ -265,10 +265,16 @@ jobs:
           FILE="OpenJDK21U-jdk_${ARCH}_linux_hotspot.tar.gz"
           URL="https://api.adoptium.net/v3/binary/latest/21/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse"
           echo "==> 下载 Temurin 21（${ARCH}）"
-          curl -fL --retry 5 --retry-delay 5 --connect-timeout 20 -o "vendor/${FILE}" "$URL"
+          # --http1.1 + --retry-all-errors：Adoptium 走 HTTP/2 时偶发
+          # "stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)"，
+          # 而 --retry 默认不重试这类错误，不显式加上就一次断流直接失败。
+          curl -fL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+               --connect-timeout 20 -o "vendor/${FILE}" "$URL"
           ls -lh "vendor/${FILE}"
-          # 提前验证是真 tar.gz，避免把错误页塞进构建
-          TOP="$(tar -tzf "vendor/${FILE}" | head -1)"
+          # 提前验证是真 tar.gz，避免把错误页塞进构建。
+          # 这里用 sed -n 1p 而不是 head -1：脚本开了 pipefail，head 读一行就退出
+          # 会让 tar 收到 SIGPIPE，报 "tar: stdout: write error" 并把整步带崩。
+          TOP="$(tar -tzf "vendor/${FILE}" | sed -n 1p)"
           echo "==> 包内顶层目录：${TOP}"
           echo "file=${FILE}" >> "$GITHUB_OUTPUT"
 
