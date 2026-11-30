@@ -423,8 +423,13 @@ REGISTRY=harbor.example.com:8443 NAMESPACE=library PUSH=1 ./build.sh all
    就起不来。按执行位分流没有这个风险。
 
    构建时还会做一次 jar 硬链接去重（`hardlink --include '\.jar$' lib modules
-   plugins`，官方 9.x 引入），`modules` / `plugins` 里大量同名 jar 只占一份空间；
-   基础镜像没有 `hardlink` 命令时自动跳过。
+   plugins`，官方 9.x 引入），`modules` / `plugins` 里大量同名 jar 只占一份空间。
+
+   这里有个坑：UOS 1070a 的 `hardlink` 来自较老的 util-linux，**不认识
+   `--ignore-time`**，直接报 `hardlink: unrecognized option '--ignore-time'`。
+   原写法用 `|| true` 兜底，结果去重从未真正生效且不留痕迹。现在改成先试
+   `--ignore-time`，失败自动降级到不带该参数的写法；麒麟基础镜像里没有
+   `hardlink` 命令，跳过。
 
 5. **构建期自检 JDK**
    构建时跑一次 `jdk/bin/java -version`，跑不起来直接 fail，并打印
