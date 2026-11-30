@@ -1,0 +1,403 @@
+###############################################################################
+# Elasticsearch 信创镜像构建（统信 UOS Server 20 / 银河麒麟 V11）
+#
+# 一次运行产出：{7.17, 8.19, 9.5} × {uos, kylin} 共 6 个镜像
+#
+# 触发方式：
+#   1) push 到版本分支 7.17 / 8.19 / 9.5 —— 只构建该分支对应的系列（日常主路径）
+#   2) workflow_dispatch —— 可指定 series=all 一次把三个系列全建，或强制重建基础层
+#
+# 与仓库原有 workflow 的关系：
+#   原有的 elasticsearch.yml 构建的是官方 elasticsearch/ 上下文（基于
+#   docker.elastic.co 官方镜像），与信创镜像无关。这里新增独立文件，不动原文件。
+#
+# 关键设计（对应 build.sh 的本地流程，逐条对齐）：
+#   1. 基础层 es-base:<variant> 先落地，再作为 BASE_IMAGE 喂给 es.Dockerfile
+#      —— 优先从 GHCR 复用，没有再本地构建，兼顾速度与正确性
+#   2. UOS 1070a 是 glibc 2.28，跑不了 ES 8.19/9.5 自带的 JDK 27，
+#      该组合自动下载 Temurin 21 并通过 JDK_TARBALL 替换（矩阵里的 jdk21 标志）
+#   3. 构建完必须真启动一次容器并校验 version.number —— 只看 docker build 成功
+#      是不够的，glibc 不匹配的镜像能构建成功但一启动就挂
+#   4. 版本号唯一来源是 versions.env，workflow 不写死任何版本
+###############################################################################
+name: Elasticsearch 信创镜像构建
+
+on:
+  push:
+    branches:
+      - '7.17'
+      - '8.19'
+      - '9.5'
+      - 'main'
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      series:
+        description: '要构建的 ES 系列（all = 三个系列全建）'
+        type: choice
+        options: ['all', '7.17', '8.19', '9.5']
+        default: 'all'
+      variants:
+        description: '基础系统变体，逗号分隔'
+        default: 'uos,kylin'
+      push:
+        description: '构建后推送到 GHCR'
+        type: boolean
+        default: true
+      rebuild_base:
+        description: '强制重建基础层（改了 base/*.Dockerfile 时勾选）'
+        type: boolean
+        default: false
+      platform:
+        description: '目标平台，单值（arm64 构建会加 -arm64 tag 后缀）'
+        default: 'linux/amd64'
+
+# GHCR 推送需要 packages:write；GITHUB_TOKEN 足够，无需额外 PAT
+permissions:
+  contents: read
+  packages: write
+
+# 同一分支连续 push 时取消上一轮，避免排队
+concurrency:
+  group: es-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+  # 基础镜像可用仓库变量覆盖（Settings → Secrets and variables → Actions → Variables）
+  UOS_BASE: ${{ vars.UOS_BASE_IMAGE || 'ghcr.io/blueapple168/uos-server-20-1070a:latest' }}
+  KYLIN_BASE: ${{ vars.KYLIN_BASE_IMAGE || 'cr.kylinos.cn/kylin/kylin-server-minimal:v11-2503' }}
+  # 麒麟源允许匿名拉取，不需要凭据；UOS 基础镜像在 GHCR 上是公开包，也不需要凭据
+
+jobs:
+  # ===========================================================================
+  # 1. 解析构建矩阵：系列来自分支名或 dispatch 输入，版本来自 versions.env
+  # ===========================================================================
+  setup:
+    name: 解析构建矩阵
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      has_work: ${{ steps.gen.outputs.has_work }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: 生成矩阵
+        id: gen
+        run: |
+          set -euo pipefail
+
+          # ---- 0. 前置检查：main 分支按仓库模型只放 README 与 workflow ----
+          # 没有构建文件就直接跳过，避免在 main 上 dispatch 时报一堆找不到文件的错
+          if [ ! -f versions.env ] || [ ! -f dockerfiles/es.Dockerfile ]; then
+            echo "::notice::当前引用缺少构建文件（main 只放 README 与 workflow），请在 7.17 / 8.19 / 9.5 分支上运行"
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo "has_work=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # ---- 1. 读版本表（唯一来源） ----
+          declare -A VER=()
+          while IFS='=' read -r k v; do
+            k="${k//[[:space:]]/}"; v="${v//[[:space:]]/}"
+            [ -z "$k" ] && continue
+            case "$k" in \#*) continue ;; esac
+            VER["$k"]="$v"
+          done < versions.env
+          printf '版本表: '; for k in "${!VER[@]}"; do printf '%s=%s ' "$k" "${VER[$k]}"; done; echo
+
+          # ---- 2. 决定系列 / 变体 / 推送 / 平台 ----
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            REQ="${{ inputs.series }}"
+            VARIANTS="${{ inputs.variants }}"
+            PLATFORM="${{ inputs.platform }}"
+            PUSH_IN="${{ inputs.push }}"
+            REBUILD_BASE="${{ inputs.rebuild_base }}"
+          else
+            # push 事件：分支名就是系列名
+            REQ="${{ github.ref_name }}"
+            VARIANTS="uos,kylin"
+            PLATFORM="linux/amd64"
+            PUSH_IN="true"
+            REBUILD_BASE="false"
+          fi
+
+          case "$PUSH_IN" in true|True) PUSH_JSON=true ;; *) PUSH_JSON=false ;; esac
+          case "$REBUILD_BASE" in true|True) REBUILD_JSON=true ;; *) REBUILD_JSON=false ;; esac
+
+          case "$REQ" in
+            all)          SERIES_LIST="7.17 8.19 9.5" ;;
+            7.17|8.19|9.5) SERIES_LIST="$REQ" ;;
+            *)
+              echo "::notice::引用 '$REQ' 不是 ES 版本分支（main 只放 README 与 workflow），跳过构建"
+              echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+              echo "has_work=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+
+          # ---- 3. 拼矩阵 ----
+          ENTRIES=""; SEP=""
+          for s in $SERIES_LIST; do
+            ver="${VER[$s]:-}"
+            if [ -z "$ver" ]; then
+              echo "::error::versions.env 里没有系列 $s 的版本号"
+              exit 1
+            fi
+            for v in $(echo "$VARIANTS" | tr ',' ' '); do
+              case "$v" in
+                uos|kylin) ;;
+                *) echo "::warning::跳过未知变体 '$v'（只支持 uos / kylin）"; continue ;;
+              esac
+              # UOS 1070a = glibc 2.28，跑不了 8.19/9.5 自带的 JDK 27，必须换 Temurin 21
+              JDK21=false
+              if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JDK21=true; fi
+              ENTRIES="${ENTRIES}${SEP}{\"series\":\"$s\",\"version\":\"$ver\",\"variant\":\"$v\",\"jdk21\":$JDK21,\"platform\":\"$PLATFORM\",\"push\":$PUSH_JSON,\"rebuild_base\":$REBUILD_JSON}"
+              SEP=","
+            done
+          done
+
+          echo "matrix={\"include\":[${ENTRIES}]}" >> "$GITHUB_OUTPUT"
+          echo "has_work=true" >> "$GITHUB_OUTPUT"
+
+          # ---- 4. 写运行摘要，方便事后追溯这轮到底建了什么 ----
+          {
+            echo "### 构建计划"
+            echo
+            echo "| 系列 | 版本 | 变体 | 替换 JDK21 | 平台 | 推送 |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            for s in $SERIES_LIST; do
+              for v in $(echo "$VARIANTS" | tr ',' ' '); do
+                case "$v" in uos|kylin) ;; *) continue ;; esac
+                j=false; [ "$v" = "uos" ] && [ "$s" != "7.17" ] && j=true
+                echo "| $s | ${VER[$s]} | $v | $j | $PLATFORM | $PUSH_JSON |"
+              done
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ===========================================================================
+  # 2. 逐个镜像构建：基础层 -> 替换 JDK（如需）-> ES 镜像 -> 冒烟测试 -> 推送
+  # ===========================================================================
+  build:
+    name: ES ${{ matrix.version }} / ${{ matrix.variant }}
+    needs: setup
+    if: needs.setup.outputs.has_work == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false          # 一个变体失败不影响其他变体出镜像
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # ES 镜像解包后约 1.5 GB，加上基础层与构建缓存，runner 默认磁盘偏紧
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo apt-get clean || true
+          df -h /
+
+      # 只有目标平台与 runner 架构不同时才需要 QEMU（arm64 的 RUN 要模拟执行）
+      - name: 安装 QEMU（跨架构构建时）
+        if: matrix.platform != 'linux/amd64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: 登录 GHCR
+        if: matrix.push
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}" \
+            | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+
+      # ---------------------------------------------------------------------
+      # 基础层：优先复用 GHCR 上已发布的 es-base:<variant>
+      #   - 省掉 2~3 分钟的 yum/dnf 装包
+      #   - 改了 dockerfiles/base/*.Dockerfile 时要勾 rebuild_base 强制重建
+      # ---------------------------------------------------------------------
+      - name: 准备基础层 es-base:${{ matrix.variant }}
+        id: base
+        env:
+          VARIANT: ${{ matrix.variant }}
+          REBUILD: ${{ matrix.rebuild_base }}
+        run: |
+          set -euo pipefail
+          LOCAL="es-base:${VARIANT}"
+          REMOTE="${REGISTRY}/${OWNER}/es-base:${VARIANT}"
+
+          if [ "$REBUILD" != "true" ] && docker pull "$REMOTE"; then
+            echo "==> 复用 GHCR 基础层 ${REMOTE}"
+            docker tag "$REMOTE" "$LOCAL"
+            echo "source=registry" >> "$GITHUB_OUTPUT"
+          else
+            case "$VARIANT" in
+              uos)   DF="dockerfiles/base/uos.Dockerfile"
+                     ARGS=(--build-arg "BASE_IMAGE=${UOS_BASE}") ;;
+              kylin) DF="dockerfiles/base/kylin.Dockerfile"
+                     ARGS=(--build-arg "BASE_IMAGE_REPO=${KYLIN_BASE%:*}"
+                           --build-arg "BASE_IMAGE_TAG=${KYLIN_BASE##*:}") ;;
+              *) echo "::error::未知变体 $VARIANT"; exit 1 ;;
+            esac
+            echo "==> 本地构建基础层（${DF}）"
+            docker build --platform "${{ matrix.platform }}" -f "$DF" "${ARGS[@]}" -t "$LOCAL" .
+            echo "source=build" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "image_id=$(docker image inspect "$LOCAL" --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------------
+      # UOS + 8.19/9.5：下载 Temurin 21 塞进 vendor/，由 Dockerfile 的
+      # JDK_TARBALL 覆盖 bundled JDK 27（27 要求 glibc >= 2.34，UOS 只有 2.28）
+      # ---------------------------------------------------------------------
+      - name: 准备替换用 JDK 21（仅 UOS + 8.x/9.x）
+        if: matrix.jdk21
+        id: jdk
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            *arm64*|*aarch64*) ARCH="aarch64" ;;
+            *)                 ARCH="x64" ;;
+          esac
+          FILE="OpenJDK21U-jdk_${ARCH}_linux_hotspot.tar.gz"
+          URL="https://api.adoptium.net/v3/binary/latest/21/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse"
+          echo "==> 下载 Temurin 21（${ARCH}）"
+          curl -fL --retry 5 --retry-delay 5 --connect-timeout 20 -o "vendor/${FILE}" "$URL"
+          ls -lh "vendor/${FILE}"
+          # 提前验证是真 tar.gz，避免把错误页塞进构建
+          TOP="$(tar -tzf "vendor/${FILE}" | head -1)"
+          echo "==> 包内顶层目录：${TOP}"
+          echo "file=${FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: 构建 Elasticsearch ${{ matrix.version }}（${{ matrix.variant }}）
+        id: build
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SERIES: ${{ matrix.series }}
+          VERSION: ${{ matrix.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --platform "$PLATFORM"
+            -f dockerfiles/es.Dockerfile
+            --build-arg "BASE_IMAGE=es-base:${VARIANT}"
+            --build-arg "ES_SERIES=${SERIES}"
+            --build-arg "ES_VERSION=${VERSION}"
+          )
+          if [ "${{ matrix.jdk21 }}" = "true" ]; then
+            ARGS+=(--build-arg "JDK_TARBALL=${{ steps.jdk.outputs.file }}")
+          fi
+
+          LOCAL="es-local:${VERSION}-${VARIANT}"
+          echo "==> docker build ${ARGS[*]}"
+          docker build "${ARGS[@]}" -t "$LOCAL" .
+
+          echo "==> 镜像大小"
+          docker image inspect "$LOCAL" --format '{{.Size}}' \
+            | awk '{printf "%.0f MB\n", $1/1024/1024}' | tee /tmp/size.txt
+
+          # 打 tag：amd64 用干净 tag，其他架构加后缀，避免多架构互相覆盖
+          SUFFIX=""
+          case "$PLATFORM" in
+            linux/amd64) ;;
+            *) SUFFIX="-$(echo "$PLATFORM" | sed 's|linux/||; s|/|-|g')" ;;
+          esac
+          REPO="${REGISTRY}/${OWNER}/elasticsearch"
+          : > /tmp/push-list
+          for t in "${VERSION}-${VARIANT}${SUFFIX}" "${SERIES}-${VARIANT}${SUFFIX}"; do
+            docker tag "$LOCAL" "${REPO}:${t}"
+            echo "${REPO}:${t}" >> /tmp/push-list
+          done
+          echo "==> 待推送 tag"; cat /tmp/push-list
+
+      # ---------------------------------------------------------------------
+      # 冒烟测试：真启动容器 + 校验 version.number
+      #   这是整个流程里最有价值的一步 —— glibc 不匹配的镜像能构建成功，
+      #   但容器一起来就 "version 'GLIBC_2.34' not found"，只看构建结果会漏。
+      # ---------------------------------------------------------------------
+      - name: 冒烟测试（启动容器并校验版本）
+        if: matrix.platform == 'linux/amd64'
+        env:
+          VERSION: ${{ matrix.version }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          IMG="es-local:${VERSION}-${VARIANT}"
+          docker run -d --name es-smoke -p 9200:9200 \
+            -e discovery.type=single-node \
+            -e xpack.security.enabled=false \
+            -e xpack.ml.enabled=false \
+            -e "ES_JAVA_OPTS=-Xms512m -Xmx512m" \
+            "$IMG"
+
+          OK=0
+          for i in $(seq 1 60); do
+            CODE="$(curl -s -o /tmp/es.json -w '%{http_code}' http://localhost:9200/ || true)"
+            if [ "$CODE" = "200" ]; then OK=1; break; fi
+            if ! docker inspect -f '{{.State.Running}}' es-smoke 2>/dev/null | grep -q true; then
+              echo "==> 容器已退出，提前结束等待"
+              break
+            fi
+            sleep 3
+          done
+
+          if [ "$OK" != "1" ]; then
+            echo "::error::容器在 180 秒内未就绪"
+            docker logs es-smoke --tail 150 || true
+            docker rm -f es-smoke || true
+            exit 1
+          fi
+
+          GOT="$(python3 -c 'import json;print(json.load(open("/tmp/es.json"))["version"]["number"])')"
+          echo "==> 实际版本 ${GOT} / 期望 ${VERSION}"
+          docker rm -f es-smoke >/dev/null
+          if [ "$GOT" != "$VERSION" ]; then
+            echo "::error::版本不符：容器内是 ${GOT}，期望 ${VERSION}"
+            exit 1
+          fi
+
+      - name: 推送镜像到 GHCR
+        if: matrix.push
+        env:
+          VARIANT: ${{ matrix.variant }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          REPO="${REGISTRY}/${OWNER}/elasticsearch"
+          # 基础层只在本地构建过才推，复用来的不必重复推
+          if [ "${{ steps.base.outputs.source }}" = "build" ]; then
+            docker tag "es-base:${VARIANT}" "${REGISTRY}/${OWNER}/es-base:${VARIANT}"
+            docker push "${REGISTRY}/${OWNER}/es-base:${VARIANT}"
+          fi
+          while read -r REF; do
+            [ -z "$REF" ] && continue
+            echo "==> push ${REF}"
+            docker push "$REF"
+          done < /tmp/push-list
+
+      - name: 写运行摘要
+        if: always()
+        env:
+          VERSION: ${{ matrix.version }}
+          VARIANT: ${{ matrix.variant }}
+          SERIES: ${{ matrix.series }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          {
+            echo "### ES ${VERSION} / ${VARIANT}"
+            echo
+            echo "- 系列：${SERIES}"
+            echo "- 平台：${PLATFORM}"
+            echo "- 替换 JDK21：${{ matrix.jdk21 }}"
+            echo "- 基础层来源：${{ steps.base.outputs.source }}"
+            echo "- 镜像大小：$(cat /tmp/size.txt 2>/dev/null || echo '未产出')"
+            echo "- 结果：${{ job.status }}"
+            echo
+            echo '```'
+            cat /tmp/push-list 2>/dev/null || echo '(无推送)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
