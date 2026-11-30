@@ -91,7 +91,10 @@ RUN set -eux; \
     find config -type f -exec chmod 0664 {} +; \
     : "=== jar 去重：modules/plugins 里有大量同名 jar，硬链接后只占一份空间（官方 9.x 引入） ===" ; \
     if command -v hardlink >/dev/null 2>&1; then \
-        hardlink --ignore-time --include '\.jar$' lib modules plugins || true; \
+        : "=== 老版 util-linux 的 hardlink 没有 --ignore-time（UOS 1070a 就是），必须降级重试 ===" ; \
+        hardlink --ignore-time --include '\.jar$' lib modules plugins 2>/dev/null \
+            || hardlink lib modules plugins \
+            || echo "==> hardlink 执行失败，跳过 jar 去重"; \
     else \
         echo "==> 基础镜像无 hardlink 命令，跳过 jar 去重"; \
     fi
