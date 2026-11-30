@@ -30,8 +30,17 @@ on:
       - '8.19'
       - '9.5'
       - 'main'
-    paths-ignore:
-      - '**.md'
+    # 只在这些构建输入变化时才重建。改 README、改别的 workflow 都不该触发
+    # —— 否则一次全量重建是 6 个镜像、约 10 分钟纯浪费。
+    paths:
+      - 'dockerfiles/**'
+      - 'bin/**'
+      - 'config/**'
+      - 'vendor/**'
+      - 'versions.env'
+      - 'build.sh'
+      - '.gitattributes'
+      - '.github/workflows/build-es.yml'
   workflow_dispatch:
     inputs:
       series:
