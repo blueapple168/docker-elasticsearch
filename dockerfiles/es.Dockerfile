@@ -15,6 +15,8 @@
 #   5. 构建期自检 bundled JDK 能否真正跑起来 —— glibc 不匹配在构建期就失败，
 #      而不是等到 K8s 里 CrashLoopBackOff 才发现
 #   6. 离线可构建：tar.gz 与 tini 都能从 vendor/ 提供，内网无外网也能出镜像
+#   7. xpack 开箱可用：es-xpack-setup.sh 按环境变量生成 security / HTTP TLS /
+#      transport TLS 配置，口令进 keystore，证书由使用者挂载 —— 见 README
 ###############################################################################
 
 ARG BASE_IMAGE=es-base:uos
@@ -78,14 +80,14 @@ RUN set -eux; \
 RUN set -eux; \
     cd /usr/share/elasticsearch; \
     sed -i -e 's/ES_DISTRIBUTION_TYPE=tar/ES_DISTRIBUTION_TYPE=docker/' bin/elasticsearch-env; \
-    mkdir -p data; \
+    mkdir -p data config/certs; \
     mv config/log4j2.properties config/log4j2.file.properties; \
     mv config/log4j2.docker.properties config/log4j2.properties; \
     find . -type d -exec chmod 0555 {} +; \
     find . -type f -perm /111 -exec chmod 0555 {} +; \
     find . -type f ! -perm /111 -exec chmod 0444 {} +; \
     [ ! -f jdk/lib/jspawnhelper ] || chmod 0555 jdk/lib/jspawnhelper; \
-    chmod 0775 bin config config/jvm.options.d data logs plugins; \
+    chmod 0775 bin config config/jvm.options.d config/certs data logs plugins; \
     find config -type f -exec chmod 0664 {} +; \
     : "=== jar 去重：modules/plugins 里有大量同名 jar，硬链接后只占一份空间（官方 9.x 引入） ===" ; \
     if command -v hardlink >/dev/null 2>&1; then \
@@ -164,13 +166,18 @@ ENV ELASTIC_CONTAINER=true \
     PATH=/usr/share/elasticsearch/bin:$PATH \
     SHELL=/bin/bash \
     LANG=C.UTF-8 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    ES_SERIES=${ES_SERIES}
 
 WORKDIR /usr/share/elasticsearch
 
 COPY --from=builder --chown=0:0 /usr/share/elasticsearch /usr/share/elasticsearch
 COPY --from=builder --chown=0:0 /bin/tini /bin/tini
+# 官方 entrypoint 原文照抄，不加任何改动；
+# 包装层 es-entrypoint.sh 在它之前跑 es-xpack-setup.sh 生成 xpack 配置。
 COPY bin/docker-entrypoint-${ES_SERIES}.sh /usr/local/bin/docker-entrypoint.sh
+COPY bin/es-entrypoint.sh /usr/local/bin/es-entrypoint.sh
+COPY bin/es-xpack-setup.sh /usr/local/bin/es-xpack-setup.sh
 
 # 1. 建 uid 1000 / gid 0 的 elasticsearch 用户（gid 0 是 OpenShift 兼容的关键）
 #    若 1000 已被基础镜像里的其他用户/组占用，先删掉再建 ——
@@ -194,7 +201,10 @@ RUN set -eux; \
         useradd -u 1000 -g 1000 -G 0 -d /usr/share/elasticsearch -s /bin/bash -M elasticsearch; \
     chown -R 0:0 /usr/share/elasticsearch; \
     chmod g=u /etc/passwd; \
-    chmod 0555 /usr/local/bin/docker-entrypoint.sh /bin/tini; \
+    chmod 0555 /usr/local/bin/docker-entrypoint.sh \
+               /usr/local/bin/es-entrypoint.sh \
+               /usr/local/bin/es-xpack-setup.sh \
+               /bin/tini; \
     find / -xdev -perm -4000 -exec chmod ug-s {} +; \
     chmod 0775 /usr/share/elasticsearch; \
     chown elasticsearch bin config config/jvm.options.d data logs plugins; \
@@ -218,7 +228,7 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=5 \
     CMD curl -sk -o /dev/null -w '%{http_code}' https://localhost:9200/ | grep -qE '^(200|401)$' \
         || curl -s -o /dev/null -w '%{http_code}' http://localhost:9200/ | grep -qE '^(200|401)$'
 
-ENTRYPOINT ["/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
+ENTRYPOINT ["/bin/tini", "--", "/usr/local/bin/es-entrypoint.sh"]
 CMD ["eswrapper"]
 
 USER 1000:0
