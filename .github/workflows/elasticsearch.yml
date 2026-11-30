@@ -1,10 +1,14 @@
 name: Elasticsearch Docker Image CI
 
+# 本仓库已改为信创镜像构建仓库（见 README.zh.md 与 .github/workflows/build-es.yml）。
+# 官方镜像由上游 elastic/dockerfiles 负责构建，这里不再自动触发。
+#
+# 原因：官方 7.17 的 Dockerfile 基于 ubuntu:20.04（已 EOL），且 GitHub runner
+# 到 archive.ubuntu.com 的连接不稳定，自动跑只会常态失败。
+# 需要官方镜像时，在 Actions 页面手动 Run workflow 即可。
 on:
-  push:
-    branches: [ "7.16", "7.17", "8.0" ]
-  pull_request:
-    branches: [ "7.16", "7.17", "8.0" ]
+  workflow_dispatch:
+
 
 jobs:
 

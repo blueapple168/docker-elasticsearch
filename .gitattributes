@@ -1,0 +1,27 @@
+# 统一换行符为 LF。
+#
+# 这不是洁癖：build.sh 与 bin/docker-entrypoint-*.sh 会被打进镜像里执行，
+# 一旦检出成 CRLF，容器内会直接报
+#   /usr/local/bin/docker-entrypoint.sh: line 2: $'\r': command not found
+# 而 docker build 本身不会报错，问题会拖到运行时才暴露。
+#
+# 只约束确实需要 LF 的类型，不动仓库里其他既有文件，避免产生无关的大 diff。
+
+*.sh            text eol=lf
+*.bash          text eol=lf
+Dockerfile      text eol=lf
+*.Dockerfile    text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.env           text eol=lf
+*.properties    text eol=lf
+*.conf          text eol=lf
+*.md            text eol=lf
+
+# 二进制素材不做任何转换
+*.tar.gz        binary
+*.tgz           binary
+*.jar           binary
+*.class         binary
+*.png           binary
+*.jpg           binary
