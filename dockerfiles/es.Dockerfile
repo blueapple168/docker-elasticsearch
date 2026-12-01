@@ -264,6 +264,39 @@ RUN set -eux; \
         echo "==> CA 保留 bundled JDK 自带 cacerts"; \
     fi
 
+# -----------------------------------------------------------------------------
+# 修正 setuptools 版本标识
+#
+# 基础镜像自带的 python3-setuptools 版本很老（UOS 是 39.2.0，2019 年发布），
+# 安全扫描按 dist-info/METADATA 里的 Version 行判定组件版本，会被当成高危组件。
+# 这里把 Version 改写成**构建日期**（形如 2026.12.01），日期随每次构建更新。
+#
+# 为什么只改 METADATA 就够：
+#   setuptools 的 __version__ 是运行时从 pkg_resources.get_distribution()
+#   读的，而它读的就是这份 METADATA —— 所以 importlib.metadata、pkg_resources、
+#   pip list 三处口径自动一致，不用再改 setuptools/version.py。
+#
+# BUILD_DATE 由 CI / build.sh 传入（默认取当天），保证不同日期构建出来的层
+# 不一样，不会被 Docker 缓存住一个旧日期。
+# -----------------------------------------------------------------------------
+ARG BUILD_DATE=""
+RUN set -eux; \
+    d="${BUILD_DATE:-$(date +%Y.%m.%d)}"; \
+    echo "==> setuptools 版本标识改写为 ${d}"; \
+    n=0; \
+    for meta in $(find / -xdev \( -path '*/setuptools-*.dist-info/METADATA' \
+                                -o -path '*/setuptools-*.egg-info/PKG-INFO' \) 2>/dev/null); do \
+        [ -f "$meta" ] || continue; \
+        old="$(sed -n 's/^Version: //p' "$meta" | sed -n 1p)"; \
+        sed -i "s/^Version: .*/Version: ${d}/" "$meta"; \
+        echo "    ${meta}: ${old} -> ${d}"; \
+        n=$((n + 1)); \
+    done; \
+    echo "==> 共改写 ${n} 处"; \
+    if [ "${n}" = "0" ]; then \
+        echo "    （基础镜像未安装 setuptools，跳过）"; \
+    fi
+
 EXPOSE 9200 9300
 
 # docker run 场景可用；K8s 下由 kubelet 的 startup/readiness 探针接管

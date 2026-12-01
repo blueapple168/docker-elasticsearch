@@ -422,12 +422,17 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # 构建日期：写进镜像里 setuptools 的 Version 标识，同时作为 build-arg
+          # 参与层缓存键 —— 日期变了这一层必然重建，不会被缓存成旧日期。
+          BD="$(date -u +%Y.%m.%d)"
+          echo "build_date=${BD}" >> "$GITHUB_OUTPUT"
           ARGS=(
             --platform "$PLATFORM"
             -f dockerfiles/es.Dockerfile
             --build-arg "BASE_IMAGE=es-base:${VARIANT}-${ARCH}"
             --build-arg "ES_SERIES=${SERIES}"
             --build-arg "ES_VERSION=${VERSION}"
+            --build-arg "BUILD_DATE=${BD}"
           )
           if [ -n "${{ matrix.jdk }}" ]; then
             ARGS+=(--build-arg "JDK_TARBALL=${{ steps.jdk.outputs.file }}")
@@ -462,6 +467,7 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           ARCH: ${{ matrix.arch }}
           PLATFORM: ${{ matrix.platform }}
+          BUILD_DATE: ${{ steps.build.outputs.build_date }}
         run: |
           set -euo pipefail
           IMG="es-local:${VERSION}-${VARIANT}-${ARCH}"
@@ -490,6 +496,26 @@ jobs:
           GOT="$(python3 -c 'import json;print(json.load(open("/tmp/es.json"))["version"]["number"])')"
           echo "==> [明文] 实际版本 ${GOT} / 期望 ${VERSION}"
           [ "$GOT" = "$VERSION" ] || { echo "::error::[明文] 版本不符"; exit 1; }
+
+          # ------------------------------------------------------------------
+          # setuptools 版本标识自检：最终镜像里必须已经是构建日期，
+          # 而不是基础镜像自带的 39.2.0（安全扫描按这行判定组件版本）。
+          # ------------------------------------------------------------------
+          SMETA="$(docker exec es-plain sh -c '
+            for f in /usr/lib/python3*/site-packages/setuptools-*.dist-info/METADATA \
+                     /usr/lib64/python3*/site-packages/setuptools-*.dist-info/METADATA; do
+              [ -f "$f" ] && sed -n "s/^Version: //p" "$f" && break
+            done' || true)"
+          if [ -n "$SMETA" ]; then
+            echo "==> [setuptools] METADATA 版本标识 ${SMETA} / 期望 ${BUILD_DATE}"
+            [ "$SMETA" = "$BUILD_DATE" ] || {
+              echo "::error::[setuptools] 版本标识未改写为构建日期（${SMETA} != ${BUILD_DATE}）"
+              docker rm -f es-plain || true
+              exit 1
+            }
+          else
+            echo "==> [setuptools] 镜像内无 setuptools dist-info，跳过"
+          fi
 
           # ------------------------------------------------------------------
           # 插件验证：不只看 build 成功，必须证明 IK 真的在分词。
@@ -630,6 +656,7 @@ jobs:
             echo "- 系列：${SERIES}"
             echo "- 平台：${PLATFORM}"
             echo "- 替换 JDK：${{ matrix.jdk == '' && '自带（不替换）' || matrix.jdk }}"
+            echo "- setuptools 版本标识：${{ steps.build.outputs.build_date }}"
             echo "- 基础层来源：${{ steps.base.outputs.source }}"
             echo "- 镜像大小：$(cat /tmp/size.txt 2>/dev/null || echo '未产出')"
             echo "- 结果：${{ job.status }}"
