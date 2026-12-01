@@ -3,17 +3,23 @@
 三个 chart 分别对应三个 Elasticsearch 系列，模板逻辑完全一致，差异只有默认镜像 tag、
 `appVersion`，以及 7.17 没有 `xpack.security.autoconfiguration.enabled` 这一项。
 
-| chart | ES 版本 | 默认镜像 tag | 备注 |
+| chart | ES 版本 | 默认镜像 | 备注 |
 |---|---|---|---|
-| `elasticsearch-7` | 7.17.29 | `7.17.29-uos` | 替换为 Temurin 21 |
-| `elasticsearch-8` | 8.19.26 | `8.19.26-uos` | 替换为 Temurin 25（自带 JDK 27 要求 glibc ≥ 2.34） |
-| `elasticsearch-9` | 9.5.7 | `9.5.7-uos` | 同 8.19，替换为 Temurin 25 |
+| `elasticsearch-7` | 7.17.29 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:7.17.29-uos` | 替换为 Temurin 21 |
+| `elasticsearch-8` | 8.19.26 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:8.19.26-uos` | 替换为 Temurin 25（自带 JDK 27 要求 glibc ≥ 2.34） |
+| `elasticsearch-9` | 9.5.7 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:9.5.7-uos` | 同 8.19，替换为 Temurin 25 |
 
 三个系列的镜像都替换了自带 JDK（UOS / 麒麟 两个变体都换）：7.17 → Temurin 21，
 8.19/9.5 → Temurin 25。
 
-镜像 tag 后缀 `-uos` = 统信 UOS Server 20，`-kylin` = 银河麒麟 V11。
+镜像来自内网仓库 `mcr.dev.mop.cnpc:8443`，namespace `library`，由
+`image.registry` + `image.repository` + `image.tag` 三段拼出。tag 后缀
+`-uos` = 统信 UOS Server 20，`-kylin` = 银河麒麟 V11（需自行同步到仓库）。
 同一 tag 同时支持 x86_64 与 arm64，`docker pull` 自动选架构。
+
+> 内网仓库需要认证：先在命名空间里建好 docker-registry 类型的 Secret，再通过
+> `--set image.pullSecrets[0].name=<Secret 名称>` 传入；留空时会自动继承
+> release 所用 ServiceAccount 上的 `imagePullSecrets`。
 
 ## 四个核心能力
 
