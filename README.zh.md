@@ -589,17 +589,57 @@ sysctl -w vm.max_map_count=262144
 | xpack 配置 | 手工改 yml / 跑 certutil | 环境变量驱动，启动时自动写受管块 + keystore |
 | 额外能力 | — | 构建期 JDK 自检、离线构建、JDK 替换、内网源参数、双架构冒烟测试 |
 
-## 后续：Helm 模板
+## Helm charts
 
-下一步做 `es-ha` chart，单机 / 集群双模式：
+`charts/` 下有三个 chart，分别对应三个系列，模板逻辑完全一致：
 
-- `architecture: standalone | cluster`，一份 chart 两种形态
-- 7.17 / 8.19 / 9.5 的差异用 `esVersion` 分支（8.x 与 9.x 都需要 security 与 TLS）
-- 集群组建走 `cluster.initial_master_nodes` + headless service
-- `vm.max_map_count` 用 initContainer 处理
-- 证书不再由 chart 生成，直接对接镜像的环境变量：把证书放 Secret 挂到
-  `/usr/share/elasticsearch/config/certs`，values 里映射成 `ES_HTTP_SSL_*` /
-  `ES_TRANSPORT_SSL_*` 即可，镜像侧已经把这些都做好了
-- 复用 redis / rabbitmq chart 的同一套规范：values.schema.json、
-  values.descriptor.yaml、_validate.tpl、cleanup hook
+| chart | ES 版本 | 默认镜像 tag |
+|---|---|---|
+| `elasticsearch-7` | 7.17.29 | `7.17.29-uos` |
+| `elasticsearch-8` | 8.19.26 | `8.19.26-uos` |
+| `elasticsearch-9` | 9.5.7 | `9.5.7-uos` |
+
+```bash
+# 集群模式（3 节点，自动组建，带密码）
+helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
+  --set security.password='Es_2026#Prod'
+
+# 单机模式
+helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
+  --set architecture=standalone
+
+# 集群 + 节点间 TLS + 对外 HTTPS
+helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
+  --set tls.transport.enabled=true --set tls.http.enabled=true
+```
+
+四个核心能力：
+
+- **JVM 堆按容器内存上限自动推算**：`heap = clamp(limits.memory × heapRatio, 512MiB, 31744MiB)`，
+  写进 `jvm.options.d/heap.options`。改 `limits.memory` 就自动改堆，不用两处维护。
+  上限 31744MiB 是因为超过约 32GiB 后 JVM 的 compressed oops 失效。
+- **创建集群即带密码**：`security.enabled` 默认 true，密码可显式指定、自动生成、
+  或引用已有 Secret。
+- **可选集群间 TLS，证书默认 100 年**：chart 用 Helm 内置 `genCA` / `genSignedCert` 签发，
+  有效期 `tls.selfSigned.validityDays` 默认 36500 天；SAN 覆盖全部 pod 的
+  FQDN / 短名 / pod 名；通过 `lookup` 复用已存在的 Secret，upgrade 不换证书。
+- **参照 redis-cluster 的工程规范**：values 全字段注释、values.schema.json 强制校验、
+  表单 descriptor、语义校验（`_validate.tpl`）、卸载清理 Hook（回收 PVC / Secret /
+  TLS 证书 / RBAC）、StorageClass 自动探测、拉取凭证继承。
+
+宿主机必须先 `sysctl -w vm.max_map_count=262144`，否则 ES 直接拒绝启动。
+
+每个 chart 的详细参数与运维说明见 `charts/elasticsearch-N/README.md`，
+总览见 `charts/README.md`。
+
+设计上的两个关键取舍：
+
+1. **配置走「点号环境变量」而不是挂载 elasticsearch.yml** —— 镜像里的
+   `es-xpack-setup.sh` 要在启动时改写该文件的安全配置块，整份只读挂载会让它写不进去。
+   用环境变量（官方 entrypoint 会转成 `-Ekey=value`）两边互不干扰。
+2. **`podManagementPolicy: Parallel`** —— `cluster.initial_master_nodes` 列了全部节点，
+   ES 要凑够 quorum 才选出 master。OrderedReady 下 0 号 pod 单独启动永远凑不齐 quorum，
+   永远不 Ready，后续 pod 也不会创建，集群永远建不起来。代价是 RollingUpdate 会同时
+   重建全部 pod，生产建议 `updateStrategy.type=OnDelete` 逐个重启。
+
 
