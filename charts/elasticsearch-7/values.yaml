@@ -1,0 +1,326 @@
+# ============================================================================
+# Elasticsearch 7.17.29 Helm Chart —— 运行于国产信创基础镜像
+#
+# 基础镜像（两个变体，镜像内均为官方 7.17.29 发行包重建产物）：
+#   统信 UOS Server 20（1070a）  glibc 2.28，镜像 tag 后缀 -uos（自带 JDK 22，无需替换）
+#   银河麒麟 V11（2503）         glibc 2.38，镜像 tag 后缀 -kylin（自带 JDK 22，无需替换）
+# 镜像内容：Elasticsearch 7.17.29 + analysis-ik（中文分词）+ repository-s3（7.17 为独立插件），
+#          数据目录 /usr/share/elasticsearch/data，容器以 uid=1000 / gid=0 非 root 运行
+#
+# 与官方 elastic/elasticsearch chart 的差异：
+#   - 不依赖任何子 chart，模板全部自带
+#   - 配置不走 ConfigMap 整份 elasticsearch.yml，而是用「点号环境变量」传给官方
+#     entrypoint（它会转成 -Ekey=value），这样 es-xpack-setup.sh 仍能正常改写
+#     elasticsearch.yml 的受管块 —— 整份挂载只读 yml 会让该脚本写不进去
+#   - JVM 堆按 resources.limits.memory × heapRatio 推算，写进 jvm.options.d/heap.options
+#   - TLS 证书由 chart 用 Helm 内置 genCA / genSignedCert 签发，默认 100 年，
+#     并通过 lookup 复用已存在的 Secret，避免每次 upgrade 都换证书
+# ============================================================================
+
+# ============================================================================
+# 部署模式
+#
+#   cluster    —— 集群模式：cluster.nodes 个节点（默认 3），自动组建集群。
+#                 discovery.seed_hosts 指向全部 pod 的 FQDN，
+#                 cluster.initial_master_nodes 指向全部 pod 名（= node.name）。
+#
+#   standalone —— 单机模式：1 个 Pod / 1 个 PVC，discovery.type=single-node，
+#                 额外创建一个 ClusterIP Service 供应用直连。
+#
+# 两种模式共用同一套镜像、持久化、认证、TLS、探针与卸载清理逻辑；
+# 已有 PVC 的数据不通用（见 README「模式切换」）。
+# ============================================================================
+# -- 部署模式：cluster / standalone
+architecture: cluster
+
+# ============================================================================
+# 对外 Service（仅 standalone 模式渲染）
+#
+# 集群模式不渲染这个对象：客户端需要直连各节点（或经协调节点），
+# 挂在一个 Service 后面虽然也能用，但节点故障时容易打到不可用节点。
+# ============================================================================
+service:
+  # -- 是否创建对外 Service（固定 ClusterIP，仅集群内访问）
+  enabled: true
+  # -- Service 端口（一般与 elasticsearch.port 一致）
+  port: 9200
+  # -- 注解（例如内部负载均衡的参数）
+  annotations: {}
+
+# -- 覆盖 release 名
+nameOverride: ""
+# -- 覆盖完整名（默认 <release>-<chart>）
+fullnameOverride: ""
+
+image:
+  # -- 镜像仓库地址（内网私有仓库）
+  registry: ghcr.io
+  # -- 镜像名
+  repository: blueapple168/elasticsearch
+  # -- 镜像 tag；-uos = 统信 UOS 基础镜像，-kylin = 银河麒麟 V11 基础镜像
+  tag: 7.17.29-uos
+  # -- 拉取策略
+  pullPolicy: IfNotPresent
+  # -- imagePullSecrets
+  pullSecrets: []
+
+# ============================================================================
+# 集群参数（仅 architecture=cluster 时生效）
+# ============================================================================
+cluster:
+  # -- 节点总数；3 是满足 master 选举 quorum 的最小奇数，生产建议 3 / 5
+  nodes: 3
+  # -- 是否写入 cluster.initial_master_nodes（仅首次组建集群需要）
+  #    集群建成后建议置 false 再 upgrade，避免重建时误用旧的引导列表
+  useInitialMasterNodes: true
+  # -- 节点角色（node.roles）。留空 = 全部角色（master/data/ingest/ml/transform 等）
+  #    生产上推荐显式收敛，例如 ["master","data","ingest"]；
+  #    专用 master 节点写 ["master"]，专用数据节点写 ["data","ingest"]
+  roles: []
+
+# ============================================================================
+# 安全（xpack security）
+#
+# 镜像侧由 es-xpack-setup.sh 把 XPACK_SECURITY_ENABLED 写进 elasticsearch.yml，
+# 密码由官方 entrypoint 写进 keystore 的 bootstrap.password。
+#
+# 注意 1：7.17 官方镜像默认**不开启** security（8.x/9.x 才默认开），
+#         本 chart 为了「开箱即带密码」把默认值设为 true，这是有意为之的差异。
+# 注意 2：ELASTIC_PASSWORD 只在**集群首次初始化**时生效。
+#         集群已经建好后再改密码，ES 不会同步修改 elastic 用户口令（详见 README）。
+# ============================================================================
+security:
+  # -- 是否开启 xpack security（8.x/9.x 官方默认开启；关掉仅建议临时测试）
+  enabled: true
+  # -- elastic 超级用户明文密码；留空则自动生成，并在 upgrade 时复用已存在的 Secret
+  password: ""
+  # -- 使用已有 Secret【填 Secret 名称，不是密码】；填了就不创建 Secret，也不读 password
+  existingSecret: ""
+  # -- 已有 Secret 里存放密码的 key
+  existingSecretPasswordKey: elastic-password
+  # -- helm uninstall 时是否保留密码 Secret（保留后重装可复用同一密码，但会留下残留对象）
+  keepSecretOnUninstall: false
+
+# ============================================================================
+# TLS（证书由 chart 签发，也可挂已有 Secret）
+#
+# 两种通道各自独立开关：
+#   transport —— 节点间通信（9300），集群安全的基础，生产建议开启
+#   http      —— 对外 HTTPS（9200），开启后客户端必须用 https://
+#
+# 证书默认由 chart 自签：一张 CA + 一张节点证书（SAN 覆盖全部 pod 的 DNS 名），
+# 默认 100 年有效期。自签证书通过 lookup 复用，upgrade 不会换证书。
+# ============================================================================
+tls:
+  transport:
+    # -- 是否开启节点间 TLS
+    enabled: false
+    # -- 对端证书校验模式：full（校验证书链与主机名）/ certificate（只校验链）
+    #    使用自签单 CA 时两者等价；接入企业 CA、证书 SAN 不含 pod 名时用 certificate
+    verificationMode: certificate
+  http:
+    # -- 是否开启对外 HTTPS
+    enabled: false
+  # -- 使用已有 Secret（需含 ca.crt / node.crt / node.key 三个 key）；填了就不签发
+  existingSecret: ""
+  selfSigned:
+    # -- 是否由 chart 签发证书（existingSecret 留空时生效）
+    enabled: true
+    # -- 证书有效期（天）。36500 = 100 年
+    validityDays: 36500
+    # -- CA 证书 Common Name
+    caCommonName: elasticsearch-ca
+    # -- 节点证书 Common Name
+    nodeCommonName: elasticsearch-node
+    # -- 追加到节点证书 SAN 的额外 DNS 名（例如对外域名、网关域名）
+    extraDnsNames: []
+    # -- 追加到节点证书 SAN 的额外 IP（例如固定 ClusterIP、负载均衡 VIP）
+    extraIpAddresses: []
+
+# ============================================================================
+# JVM 堆
+#
+# 优先级：
+#   1. jvm.heap 显式给值（如 2g / 2048m）→ 原样使用
+#   2. 留空 → resources.limits.memory × heapRatio（默认 0.5）
+#   3. limits.memory 也没设 → 不写 heap.options，交给 ES 自身的 ergonomics
+#
+# 为什么留 50%：ES 除堆之外还要占 off-heap（Lucene 的 mmap 索引文件、
+# Netty direct buffer、线程栈、JVM 自身）。堆贴着 limit 设，
+# 容器会被 cgroup OOMKilled（退出码 137），且日志里看不到 ES 自己的报错。
+#
+# 上限 31744m：超过约 32GiB 后 JVM 的 compressed oops 失效，
+# 对象指针从 4 字节变 8 字节，堆再大也可能反而更慢。
+# ============================================================================
+jvm:
+  # -- 显式堆大小（如 2g / 2048m）。留空则按 limit × heapRatio 自动推算
+  heap: ""
+  # -- 自动计算比例：heap = limits.memory × 该值（仅 jvm.heap 留空时生效）
+  heapRatio: 0.5
+  # -- 堆上限，超过则截断（compressed oops 边界）
+  maxHeap: "31744m"
+  # -- 追加到 heap.options 的其他 JVM 参数（每行一个，原样写入）
+  extraOptions: ""
+
+elasticsearch:
+  # -- HTTP 端口
+  port: 9200
+  # -- transport 端口（节点间通信）
+  transportPort: 9300
+  # -- 是否启用 ML（xpack.ml.enabled）。信创环境一般不用，关掉可省下可观内存
+  mlEnabled: false
+  # -- 是否允许 GeoIP 数据库在线更新。内网无外网时必须关，否则每 30 分钟刷一次
+  #    SocketTimeoutException 堆栈（内置的 GeoLite2 库仍可正常使用）
+  geoipDownloader: false
+  # -- 额外 Elasticsearch 配置，key 直接写成带点号的配置项名，渲染为同名环境变量
+  #    例：indices.query.bool.max_clause_count: "4096"
+  config: {}
+  # -- 额外环境变量（[{name, value}] 形式），需要引用 Secret 等场景用这个
+  extraEnv: []
+
+persistence:
+  # -- 是否使用 PVC 持久化；false 时用 emptyDir（仅测试）
+  enabled: true
+  # -- 数据目录挂载点（镜像约定）
+  mountPath: /usr/share/elasticsearch/data
+  # -- StorageClass。留空 = 自动探测（见 autoDetect）；填 "-" = 显式 storageClassName: ""
+  storageClass: ""
+  # -- StorageClass 自动探测（仅当 storageClass 留空时生效）
+  autoDetect:
+    # -- 是否开启自动探测
+    enabled: true
+    # -- 集群没有默认 StorageClass 时的兜底顺序：按子串匹配 StorageClass 名称，取第一个命中
+    prefer:
+      - nfs
+      - local-path
+      - csi
+      - nfs-client
+  # -- 访问模式
+  accessModes:
+    - ReadWriteOnce
+  # -- 单节点容量（ES 数据膨胀比约 1.1~1.3，按原始日志量预留）
+  size: 30Gi
+  # -- 已有 PVC 名称前缀场景下可指定 subPath
+  subPath: ""
+
+# -- 容器级安全上下文
+#    镜像内 elasticsearch 用户是 uid=1000 / gid=0，gid 0 是 OpenShift 兼容的关键；
+#    fsGroup=1000 保证 kubelet 把 PVC 属组改成 1000，容器才能写数据目录
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 0
+  fsGroup: 1000
+
+# ============================================================================
+# 资源
+#
+# ES 官方建议 requests.memory == limits.memory：堆是固定大小的，
+# 预留不足会被调度到内存紧张的节点，一启动就 OOM。
+# JVM 堆由 jvm.* 自动推算，这里的 limits.memory 是它的计算依据，不要删。
+# ============================================================================
+resources:
+  limits:
+    cpu: "2"
+    memory: 4Gi
+  requests:
+    cpu: "1"
+    memory: 4Gi
+
+# ============================================================================
+# 探针
+#
+# 用 curl 打 _cluster/health：镜像基础层装了 curl，且能带上 elastic 口令，
+# 比 tcpSocket 更能反映「进程活着但集群不可用」这类状态。
+# 端口通了但返回 503（red）时算失败，会触发重启 —— 这是期望行为。
+# ============================================================================
+probes:
+  startup:
+    # -- 启动探针失败阈值 × periodSeconds = 允许的最长启动时间
+    failureThreshold: 60
+    periodSeconds: 10
+    timeoutSeconds: 5
+  liveness:
+    initialDelaySeconds: 30
+    timeoutSeconds: 5
+    periodSeconds: 20
+    failureThreshold: 6
+  readiness:
+    initialDelaySeconds: 10
+    timeoutSeconds: 5
+    periodSeconds: 10
+    failureThreshold: 3
+
+# ============================================================================
+# 调度
+# ============================================================================
+podAntiAffinity:
+  # -- 是否启用反亲和（尽量把节点分散到不同宿主机，避免一台机器挂掉丢多个 ES 节点）
+  enabled: true
+  # -- soft / hard。hard 在多节点少机器的环境会让部分 pod 永远 Pending
+  type: soft
+
+# -- 节点选择
+nodeSelector: {}
+# -- 容忍
+tolerations: []
+# -- 额外亲和规则（与上面的 podAntiAffinity 合并）
+affinity: {}
+
+# -- Pod 注解
+podAnnotations: {}
+# -- Pod 标签
+podLabels: {}
+
+# -- 优雅终止时间。ES 停机要刷盘、迁移分片，给足时间避免副本重分配风暴
+terminationGracePeriodSeconds: 120
+
+updateStrategy:
+  # -- RollingUpdate / OnDelete。ES 集群必须逐个重启，保持 OrderedReady
+  type: RollingUpdate
+
+serviceAccount:
+  # -- 是否创建 ServiceAccount
+  create: false
+  # -- 名称（留空自动生成）
+  name: ""
+  # -- 注解
+  annotations: {}
+
+podDisruptionBudget:
+  # -- 是否创建 PDB（standalone 只有 1 个 Pod，创建会阻塞节点驱逐，故该模式下强制跳过）
+  enabled: false
+  # -- 最小可用副本
+  minAvailable: 2
+
+networkPolicy:
+  # -- 是否创建 NetworkPolicy（默认放行同 release 的 pod 与本命名空间）
+  enabled: false
+
+# ============================================================================
+# 卸载清理
+#
+# helm uninstall 只会删掉它自己渲染出来的对象；StatefulSet 的
+# volumeClaimTemplates 生成的 PVC 不归 helm 管，会永久残留（占着存储、下次
+# 同名重装还会复用脏数据）。这里挂一个 post-delete Hook Job，卸载后自动清理：
+#   - 该 release 的所有 PVC（按 app.kubernetes.io/name + instance 标签）
+#   - 残留的 pod / service / secret（含 TLS 证书 Secret）
+#   - Hook 自身的 ServiceAccount / Role / RoleBinding
+# ============================================================================
+cleanup:
+  # -- 是否启用卸载自动清理（关闭后需手工删除 PVC）
+  enabled: true
+  # -- 等 pod 退出的最长时间（秒）；pod 没退干净时删 PVC 会卡住
+  waitTimeoutSeconds: 120
+  # -- Hook Job 失败重试次数
+  backoffLimit: 2
+  # -- Hook Job 完成后保留时长（秒），便于排障；0 = 立即删除
+  ttlSecondsAfterFinished: 120
+  # -- Hook Job 的资源声明。命名空间若开了 ResourceQuota（要求 limits.cpu 等必填），
+  #    这里留空会导致 Job 被 quota 拒绝、helm uninstall --wait 直接卡死，所以必须给值
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi

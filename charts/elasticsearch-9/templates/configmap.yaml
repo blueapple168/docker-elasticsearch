@@ -1,0 +1,33 @@
+{{- $heap := include "es.heapMiB" . -}}
+{{- /*
+  JVM 堆配置
+
+  ES 的 jvm.options 里刻意没有写死 -Xms / -Xmx（由 ES 启动器按 cgroup 算 50%），
+  所以这里用 jvm.options.d/ 下的独立文件覆盖：
+    - jvm.options.d/*.options 在 jvm.options 之后解析，JVM 取最后一个 -Xms/-Xmx
+    - ES 的 ServerCli 检测到已经有 -Xms/-Xmx 后就不再套用自己的 ergonomics
+
+  挂载方式是「整个目录」而不是 subPath 单文件：
+  jvm.options.d 在镜像里是空目录，整目录挂载不会遮掉任何既有文件，
+  而 subPath 挂单文件在 ConfigMap 更新时不会同步（kubelet 已知限制）。
+
+  改这里的内容会改变 pod template 的 checksum/config 注解，从而触发滚动更新。
+*/ -}}
+{{- if $heap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "es.fullname" . }}-jvm
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "es.labels" . | nindent 4 }}
+data:
+  heap.options: |
+    # 由 chart 生成，请勿手工修改
+    # 堆 = {{ if .Values.jvm.heap }}values 显式指定{{ else }}limits.memory {{ .Values.resources.limits.memory }} × {{ .Values.jvm.heapRatio }}{{ end }}
+    -Xms{{ $heap }}m
+    -Xmx{{ $heap }}m
+    {{- with .Values.jvm.extraOptions }}
+    {{- . | nindent 4 }}
+    {{- end }}
+{{- end }}
