@@ -372,6 +372,13 @@ jobs:
       # 下载 Temurin 塞进 vendor/，覆盖镜像自带的 bundled JDK
       #   7.17 -> 21（7.17 支持的上限），8.19/9.5 -> 25
       # ---------------------------------------------------------------------
+      - name: 缓存 Temurin ${{ matrix.jdk }}（${{ matrix.arch }}）
+        if: matrix.jdk != ''
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: es-jdk-${{ matrix.jdk }}-${{ matrix.arch }}
+
       - name: 准备替换用 JDK ${{ matrix.jdk }}（Temurin LTS）
         if: matrix.jdk != ''
         id: jdk
@@ -384,11 +391,19 @@ jobs:
           MAJOR="${{ matrix.jdk }}"
           FILE="OpenJDK${MAJOR}U-jdk_${ARCH}_linux_hotspot.tar.gz"
           URL="https://api.adoptium.net/v3/binary/latest/${MAJOR}/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse"
-          echo "==> 下载 Temurin ${MAJOR}（${ARCH}）"
-          # --http1.1 + --retry-all-errors：Adoptium 走 HTTP/2 时偶发断流，
-          # 而 --retry 默认不重试这类错误，不显式加上就一次断流直接失败。
-          curl -fL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
-               --connect-timeout 20 -o "vendor/${FILE}" "$URL"
+          if [ -s "vendor/${FILE}" ]; then
+            echo "==> 命中缓存，跳过下载：${FILE}"
+          else
+            echo "==> 下载 Temurin ${MAJOR}（${ARCH}）"
+            # --http1.1 + --retry-all-errors：Adoptium 走 HTTP/2 时偶发断流，
+            # 而 --retry 默认不重试这类错误，不显式加上就一次断流直接失败。
+            # --max-time + --speed-limit/--speed-time：连接建立后数据停住时 --retry
+            # 不会触发（没报错就不重试），只有速度检测能把这种「假活」连接掐断重来。
+            curl -fL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+                 --connect-timeout 20 --max-time 1800 \
+                 --speed-limit 1024 --speed-time 120 \
+                 -o "vendor/${FILE}" "$URL"
+          fi
           ls -lh "vendor/${FILE}"
           # 用 sed -n 1p 而不是 head -1：脚本开了 pipefail，head 读一行就退出
           # 会让 tar 收到 SIGPIPE，报 "tar: stdout: write error" 把整步带崩。
@@ -400,7 +415,17 @@ jobs:
       # 插件包：analysis-ik 三个系列都装；repository-s3 只有 7.17 需要
       #   8.19 / 9.5 已把它内置成 modules/repository-s3，官方不再发布独立 zip
       #   （artifacts.elastic.co 上 repository-s3-8.19.26.zip 是 404）
+      #
+      # 为什么要缓存：IK 只有 release.infinilabs.com 一个源（infinilabs/analysis-ik
+      # 的 GitHub release 没有分版本资产），而这个源实测会掉到 3 KB/s，
+      # 4.4 MB 要下 25 分钟。同一个版本的 zip 内容永不变，下过一次就缓存起来。
       # ---------------------------------------------------------------------
+      - name: 缓存插件包
+        uses: actions/cache@v4
+        with:
+          path: vendor/plugins
+          key: es-plugins-${{ matrix.series }}-${{ matrix.version }}
+
       - name: 准备插件包
         id: plugins
         env:
@@ -410,18 +435,30 @@ jobs:
           set -euo pipefail
           mkdir -p vendor/plugins
 
-          IK_URL="https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-${VERSION}.zip"
-          echo "==> 下载 IK ${VERSION}"
-          curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
-               --connect-timeout 20 -o "vendor/plugins/analysis-ik-${VERSION}.zip" "$IK_URL"
+          # --speed-limit/--speed-time 只掐「真的不动」的连接（<512 B/s 持续 2 分钟）。
+          # 阈值不能定太高：慢但在走的传输要让它走完，否则一直重试永远下不完。
+          # --max-time 1800 是硬上限，防止单次尝试无限挂住。
+          fetch() { # $1=url $2=目标文件
+            if [ -s "$2" ]; then
+              echo "==> 命中缓存，跳过下载：$(basename "$2")"
+              return 0
+            fi
+            echo "==> 下载 $(basename "$2")"
+            curl -fSL --http1.1 --retry 3 --retry-delay 5 --retry-all-errors \
+                 --connect-timeout 20 --max-time 1800 \
+                 --speed-limit 512 --speed-time 120 \
+                 -o "$2" "$1"
+            ls -lh "$2"
+          }
+
+          fetch "https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-${VERSION}.zip" \
+                "vendor/plugins/analysis-ik-${VERSION}.zip"
 
           PLUGINS="analysis-ik"
           case "$SERIES" in
             7.17)
-              S3_URL="https://artifacts.elastic.co/downloads/elasticsearch-plugins/repository-s3/repository-s3-${VERSION}.zip"
-              echo "==> 下载 repository-s3 ${VERSION}"
-              curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
-                   --connect-timeout 20 -o "vendor/plugins/repository-s3-${VERSION}.zip" "$S3_URL"
+              fetch "https://artifacts.elastic.co/downloads/elasticsearch-plugins/repository-s3/repository-s3-${VERSION}.zip" \
+                    "vendor/plugins/repository-s3-${VERSION}.zip"
               PLUGINS="${PLUGINS},repository-s3"
               ;;
             *)
