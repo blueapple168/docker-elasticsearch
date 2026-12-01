@@ -360,6 +360,42 @@ jobs:
           echo "==> 包内顶层目录：${TOP}"
           echo "file=${FILE}" >> "$GITHUB_OUTPUT"
 
+      # ---------------------------------------------------------------------
+      # 插件包：analysis-ik 三个系列都装；repository-s3 只有 7.17 需要
+      #   8.19 / 9.5 已把它内置成 modules/repository-s3，官方不再发布独立 zip
+      #   （artifacts.elastic.co 上 repository-s3-8.19.26.zip 是 404）
+      # ---------------------------------------------------------------------
+      - name: 准备插件包
+        id: plugins
+        env:
+          SERIES: ${{ matrix.series }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p vendor/plugins
+
+          IK_URL="https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-${VERSION}.zip"
+          echo "==> 下载 IK ${VERSION}"
+          curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+               --connect-timeout 20 -o "vendor/plugins/analysis-ik-${VERSION}.zip" "$IK_URL"
+
+          PLUGINS="analysis-ik"
+          case "$SERIES" in
+            7.17)
+              S3_URL="https://artifacts.elastic.co/downloads/elasticsearch-plugins/repository-s3/repository-s3-${VERSION}.zip"
+              echo "==> 下载 repository-s3 ${VERSION}"
+              curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+                   --connect-timeout 20 -o "vendor/plugins/repository-s3-${VERSION}.zip" "$S3_URL"
+              PLUGINS="${PLUGINS},repository-s3"
+              ;;
+            *)
+              echo "==> ${SERIES} 已内置 repository-s3 module，跳过下载"
+              ;;
+          esac
+
+          ls -lh vendor/plugins/
+          echo "list=${PLUGINS}" >> "$GITHUB_OUTPUT"
+
       - name: 构建 Elasticsearch ${{ matrix.version }}（${{ matrix.variant }}/${{ matrix.arch }}）
         id: build
         env:
@@ -379,6 +415,10 @@ jobs:
           )
           if [ -n "${{ matrix.jdk }}" ]; then
             ARGS+=(--build-arg "JDK_TARBALL=${{ steps.jdk.outputs.file }}")
+          fi
+          if [ -n "${{ steps.plugins.outputs.list }}" ]; then
+            echo "==> 本次安装插件：${{ steps.plugins.outputs.list }}"
+            ARGS+=(--build-arg "ES_PLUGINS=${{ steps.plugins.outputs.list }}")
           fi
 
           LOCAL="es-local:${VERSION}-${VARIANT}-${ARCH}"
@@ -433,8 +473,45 @@ jobs:
           fi
           GOT="$(python3 -c 'import json;print(json.load(open("/tmp/es.json"))["version"]["number"])')"
           echo "==> [明文] 实际版本 ${GOT} / 期望 ${VERSION}"
-          docker rm -f es-plain >/dev/null
           [ "$GOT" = "$VERSION" ] || { echo "::error::[明文] 版本不符"; exit 1; }
+
+          # ------------------------------------------------------------------
+          # 插件验证：不只看 build 成功，必须证明 IK 真的在分词。
+          #   repository-s3 只有 7.17 是独立插件；8.19/9.5 已内置成 module，
+          #   不会出现在 elasticsearch-plugin list 里，这是预期行为。
+          # ------------------------------------------------------------------
+          echo "==> [插件] 已装插件清单"
+          docker exec es-plain bin/elasticsearch-plugin list | tee /tmp/plugin-list.txt
+
+          grep -qx 'analysis-ik' /tmp/plugin-list.txt \
+            || { echo "::error::[插件] analysis-ik 未加载"; docker rm -f es-plain || true; exit 1; }
+
+          case "$VERSION" in
+            7.17.*)
+              grep -qx 'repository-s3' /tmp/plugin-list.txt \
+                || { echo "::error::[插件] repository-s3 未加载（7.17 应为独立插件）"; docker rm -f es-plain || true; exit 1; }
+              ;;
+            *)
+              echo "==> [插件] ${VERSION} 的 repository-s3 为内置 module，不在插件列表中"
+              ;;
+          esac
+
+          echo "==> [插件] IK 中文分词自检"
+          curl -s -X POST 'http://localhost:9200/_analyze' \
+            -H 'Content-Type: application/json' \
+            -d '{"analyzer":"ik_max_word","text":"中国石油天然气集团有限公司"}' \
+            -o /tmp/ik.json
+          TOKENS="$(python3 -c 'import json;print(" | ".join(t["token"] for t in json.load(open("/tmp/ik.json")).get("tokens",[])))')"
+          NTOK="$(python3 -c 'import json;print(len(json.load(open("/tmp/ik.json")).get("tokens",[])))')"
+          echo "    分词结果: ${TOKENS}"
+          echo "    token 数: ${NTOK}"
+          if [ "$NTOK" -lt 3 ]; then
+            echo "::error::[插件] IK 分词未生效（token 数过少，疑似回落 standard analyzer）"
+            docker rm -f es-plain || true
+            exit 1
+          fi
+
+          docker rm -f es-plain >/dev/null
 
       # ---------------------------------------------------------------------
       # 冒烟测试 2：xpack + elastic 密码 + HTTPS（现场 openssl 签证书）
