@@ -1,0 +1,270 @@
+###############################################################################
+# 每日上游版本跟踪（Elasticsearch 7.17 / 8.19 / 9.5）
+#
+# 为什么只在 main：GitHub 的 schedule 只会在默认分支上触发，版本分支
+# （7.17 / 8.19 / 9.5）里的同名 workflow 永远不会被定时唤醒。
+#
+# 流程：
+#   1. 从 origin/<系列>:versions.env 读出当前锁定的版本
+#   2. 以 artifacts.elastic.co 的下载直链为准向后探测补丁版本
+#      —— 这个 URL 正是 Dockerfile 里真正下载的那一个，200 就代表能构建。
+#         7.17 已 EOL，artifacts-api/v1/versions 里根本查不到它，只有直链可靠
+#   3. 发现新版本 -> dispatch 对应分支的 build-es.yml，带 version_override
+#   4. 等构建结束，成功才把新版本写回该分支的 versions.env
+#      —— 先构建后落盘，构建失败不会把仓库带进「版本写着新的、镜像其实没建出来」的坏状态
+#   5. 每月第一次运行写一次心跳文件，避免 GitHub 因 60 天无活动自动禁用定时任务
+###############################################################################
+name: 每日上游版本跟踪
+
+on:
+  schedule:
+    # UTC 01:17 = 北京 09:17。刻意错开整点，避开 GitHub 调度高峰
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只检查并出报告，不触发构建'
+        type: boolean
+        default: false
+      max_probe:
+        description: '每个系列向后探测多少个补丁号'
+        default: '8'
+      series:
+        description: '只检查指定系列，逗号分隔（7.17,8.19,9.5）；留空 = 全部'
+        default: ''
+
+# contents:write 用于回写 versions.env 与心跳；actions:write 用于 dispatch 构建
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: daily-upstream-check
+  cancel-in-progress: false
+
+jobs:
+  # ===========================================================================
+  # 1. 探测：上游最新版本 vs 各分支锁定的版本
+  # ===========================================================================
+  detect:
+    name: 探测上游最新版本
+    runs-on: ubuntu-latest
+    outputs:
+      updates: ${{ steps.probe.outputs.updates }}
+      changed: ${{ steps.probe.outputs.changed }}
+    steps:
+      - name: 检出代码（需要全部分支）
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: 探测补丁版本
+        id: probe
+        env:
+          MAX_PROBE: ${{ inputs.max_probe || '8' }}
+          SERIES_IN: ${{ inputs.series || '' }}
+        run: |
+          set -euo pipefail
+
+          BASE="https://artifacts.elastic.co/downloads/elasticsearch"
+          SERIES="$(echo "${SERIES_IN:-7.17,8.19,9.5}" | tr ',' ' ')"
+          UPDATES='[]'
+          ROWS=''
+          NL=$'\n'
+
+          for s in $SERIES; do
+            pinned="$(git show "origin/${s}:versions.env" 2>/dev/null \
+                      | sed -n "s/^${s}=//p" | tr -d '[:space:]' || true)"
+            if [ -z "$pinned" ]; then
+              echo "::warning::origin/${s} 的 versions.env 里没有 ${s}，跳过"
+              ROWS="${ROWS}| ${s} | - | - | 跳过（版本表缺失） |${NL}"
+              continue
+            fi
+
+            base="${pinned%.*}"
+            patch="${pinned##*.}"
+            latest="$pinned"
+
+            # 向后探到 MAX_PROBE 个补丁号，取存在的最大者（不假设补丁号连续）
+            for i in $(seq 1 "$MAX_PROBE"); do
+              cand="${base}.$((patch + i))"
+              code="$(curl -sI -o /dev/null -w '%{http_code}' --http1.1 \
+                        --retry 3 --retry-all-errors --max-time 30 \
+                        "${BASE}/elasticsearch-${cand}-linux-x86_64.tar.gz" 2>/dev/null || echo 000)"
+              echo "    探测 ${cand} -> ${code}"
+              [ "$code" = "200" ] && latest="$cand"
+            done
+
+            if [ "$latest" = "$pinned" ]; then
+              ROWS="${ROWS}| ${s} | ${pinned} | ${pinned} | 无更新 |${NL}"
+            else
+              ROWS="${ROWS}| ${s} | ${pinned} | **${latest}** | 发现新版本 |${NL}"
+              UPDATES="$(jq -c --arg s "$s" --arg f "$pinned" --arg t "$latest" \
+                           '. + [{series:$s,branch:$s,from:$f,to:$t}]' <<<"$UPDATES")"
+            fi
+          done
+
+          changed=false
+          [ "$(jq 'length' <<<"$UPDATES")" -gt 0 ] && changed=true
+          echo "updates=${UPDATES}" >> "$GITHUB_OUTPUT"
+          echo "changed=${changed}" >> "$GITHUB_OUTPUT"
+
+          # 信息项：上游当前活跃的小版本线。只提示「该系列已被更高的线接替」，不自动跟进
+          ACTIVE="$(curl -s --http1.1 --retry 3 --retry-all-errors --max-time 30 \
+                      https://artifacts-api.elastic.co/v1/versions 2>/dev/null \
+                    | jq -r '.aliases // [] | .[]' 2>/dev/null \
+                    | grep -E '^[0-9]+\.[0-9]+$' | sort -V | paste -sd ' ' - || true)"
+          HINTS=''
+          for s in $SERIES; do
+            major="${s%%.*}"
+            newest="$(echo "$ACTIVE" | tr ' ' '\n' | awk -F. -v m="$major" '$1==m' | sort -V | tail -1)"
+            if [ -z "$newest" ]; then
+              HINTS="${HINTS}- **${s} 不在上游活跃版本线中**：该线可能已 EOL，不会再出补丁${NL}"
+              continue
+            fi
+            if [ "$(printf '%s\n%s\n' "$s" "$newest" | sort -V | tail -1)" != "$s" ]; then
+              HINTS="${HINTS}- **${s} 已被 ${newest} 接替**：上游已有更高的小版本线，是否跟进需人工决定（本工作流只跟补丁版本）${NL}"
+            fi
+          done
+
+          {
+            echo "## 上游版本跟踪"
+            echo
+            echo "检查时间：$(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo
+            echo "| 系列 | 当前锁定 | 上游最新 | 结论 |"
+            echo "|---|---|---|---|"
+            printf '%s' "$ROWS"
+            echo
+            if [ "$changed" = "true" ]; then
+              echo "待构建：$(jq -r '.[] | "\(.series) \(.from) → \(.to)"' <<<"$UPDATES" | paste -sd '，' -)"
+            else
+              echo "三个系列均为最新，无需构建。"
+            fi
+            if [ -n "$ACTIVE" ]; then
+              echo
+              echo "上游活跃版本线：\`${ACTIVE}\`"
+            fi
+            if [ -n "$HINTS" ]; then
+              echo
+              printf '%s' "$HINTS"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 心跳：GitHub 在仓库 60 天无任何活动后会自动禁用定时任务。
+      # 每月第一次运行提交一次状态文件，保证 cron 不会被静默关掉。
+      - name: 月度心跳
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          STAMP="$(date -u +%Y-%m)"
+          prev=""
+          [ -f .github/upstream-state.json ] \
+            && prev="$(jq -r '.last_check // ""' .github/upstream-state.json 2>/dev/null || true)"
+          if [ "$prev" = "$STAMP" ]; then
+            echo "本月已记录过（${STAMP}），跳过"
+            exit 0
+          fi
+          mkdir -p .github
+          jq -n --arg t "$STAMP" --arg d "$(date -u +%Y-%m-%d)" \
+            '{last_check:$t, last_run:$d}' > .github/upstream-state.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/upstream-state.json
+          git commit -m "chore(upstream): 心跳 ${STAMP}"
+          git push origin HEAD:main
+
+  # ===========================================================================
+  # 2. 构建：每个有新版本的系列单独跑（矩阵），互不影响
+  # ===========================================================================
+  build:
+    name: 构建 ${{ matrix.series }} ${{ matrix.to }}
+    needs: detect
+    if: needs.detect.outputs.changed == 'true' && inputs.dry_run != true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.updates) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出 ${{ matrix.branch }} 分支
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+
+      - name: 触发构建（version_override，先不动 versions.env）
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          B: ${{ matrix.branch }}
+          S: ${{ matrix.series }}
+          NEW: ${{ matrix.to }}
+        run: |
+          set -euo pipefail
+
+          before="$(gh run list --workflow=build-es.yml --branch "$B" \
+                      --event workflow_dispatch --limit 1 \
+                      --json databaseId --jq '.[0].databaseId // 0')"
+          echo "触发前最新 workflow_dispatch run：${before}"
+
+          gh workflow run build-es.yml --ref "$B" \
+            -f series="$S" \
+            -f variants="uos,kylin" \
+            -f arch="both" \
+            -F push=true \
+            -F rebuild_base=false \
+            -f jdk_major="auto" \
+            -f arm_runner="ubuntu-24.04-arm" \
+            -f version_override="${S}=${NEW}"
+
+          rid=0
+          for i in $(seq 1 40); do
+            rid="$(gh run list --workflow=build-es.yml --branch "$B" \
+                     --event workflow_dispatch --limit 1 \
+                     --json databaseId --jq '.[0].databaseId // 0')"
+            if [ "$rid" != "0" ] && [ "$rid" != "$before" ]; then break; fi
+            sleep 10
+          done
+          if [ "$rid" = "0" ] || [ "$rid" = "$before" ]; then
+            echo "::error::没有拿到刚触发的 run id（可能被并发组取消或 dispatch 失败）"
+            exit 1
+          fi
+          echo "run_id=${rid}" >> "$GITHUB_OUTPUT"
+          echo "已触发：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${rid}"
+
+      - name: 等待构建结束
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh run watch "${{ steps.dispatch.outputs.run_id }}" --exit-status --interval 30 \
+            || { echo "::error::构建失败，versions.env 保持不动"; exit 1; }
+
+      - name: 构建成功，回写 versions.env
+        env:
+          B: ${{ matrix.branch }}
+          S: ${{ matrix.series }}
+          OLD: ${{ matrix.from }}
+          NEW: ${{ matrix.to }}
+        run: |
+          set -euo pipefail
+
+          cur="$(sed -n "s/^${S}=//p" versions.env | tr -d '[:space:]')"
+          if [ "$cur" = "$NEW" ]; then
+            echo "versions.env 已经是 ${NEW}，无需改动"
+            exit 0
+          fi
+          sed -i "s/^${S}=.*/${S}=${NEW}/" versions.env
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.env
+          git commit -m "chore(release): ${S} ${OLD} -> ${NEW}"
+          # 用 GITHUB_TOKEN 推不会触发 push 构建（镜像刚才已经建好了），不会重复构建
+          git push origin "HEAD:${B}"
+
+          {
+            echo "### ${S} ${OLD} → ${NEW}"
+            echo
+            echo "镜像已构建成功，\`versions.env\` 已更新并推送到 \`${B}\` 分支。"
+          } >> "$GITHUB_STEP_SUMMARY"
