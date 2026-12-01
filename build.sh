@@ -22,7 +22,8 @@
 #   NAMESPACE       仓库命名空间，默认 library
 #   PUSH=1          构建完自动 push
 #   NO_CACHE=1      禁用构建缓存
-#   JDK_TARBALL     手动指定 vendor/ 下的 JDK 包名（默认自动挑对应架构的 Temurin 25）
+#   JDK_TARBALL     手动指定 vendor/ 下的 JDK 包名
+#                   （默认按系列自动挑：7.17 -> Temurin 21，8.19/9.5 -> Temurin 25）
 #   PLUGINS         要安装的插件，逗号分隔；默认 analysis-ik,repository-s3
 #                   设为空（PLUGINS= ./build.sh all）即不装插件，与官方镜像一致
 ###############################################################################
@@ -110,17 +111,35 @@ maybe_push() {
   fi
 }
 
-# UOS(glibc 2.28) 跑不了 8.x/9.x 自带的 JDK 27，自动挑 vendor/ 里的 Temurin 25
+# JDK 版本按系列定，两个变体（UOS / 麒麟）都替换 bundled JDK：
+#   7.17     -> Temurin 21（7.17 支持的上限）
+#   8.19/9.5 -> Temurin 25
+# 为什么 8.19 不能用 21：ES 8.16+ 的 entitlement 是多版本 jar、按 JDK 版本插桩，
+# 8.19.26 在 JDK 21 上启动即崩（NotEntitledException: CalendarDataProvider.<init>()），
+# 而同一个 21 在 9.5.7 上完全正常 —— 所以只能按系列分别定版本。
+jdk_major_of() {
+  case "$1" in
+    7.17) echo 21 ;;
+    *)    echo 25 ;;
+  esac
+}
+
 pick_jdk() {
   local series="$1" variant="$2" arch="$3"
   if [ -n "$JDK_TARBALL_IN" ]; then echo "$JDK_TARBALL_IN"; return; fi
-  [ "$variant" = "uos" ] || { echo ""; return; }
-  [ "$series" = "7.17" ] && { echo ""; return; }
-  local ja cand
+  local major ja cand
+  major="$(jdk_major_of "$series")"
   ja="$(jdk_arch_of "$arch")"
   # 不用 ls | head -1：脚本开了 pipefail，head 提前退出会让 ls 收到 SIGPIPE 把整脚本带崩
-  cand=(vendor/OpenJDK*U-jdk_${ja}_linux_hotspot*.tar.gz)
-  if [ -e "${cand[0]}" ]; then echo "${cand[0]}"; else echo ""; fi
+  cand=(vendor/OpenJDK"${major}"U-jdk_"${ja}"_linux_hotspot*.tar.gz)
+  if [ -e "${cand[0]}" ]; then
+    echo "${cand[0]}"
+  else
+    # 回退到镜像自带 JDK：8.19/9.5 在 UOS(glibc 2.28) 上会直接起不来，必须醒目提醒
+    printf '\033[1;33m    [warn] vendor/ 下没有 OpenJDK%sU-jdk_%s_*，%s/%s 将使用镜像自带 JDK\n\033[0m' \
+      "$major" "$ja" "$series" "$variant" >&2
+    echo ""
+  fi
 }
 
 # 插件包预下载到 vendor/plugins/，Dockerfile 只从本地文件安装（内网可复现）。

@@ -19,16 +19,17 @@
 
 ## 镜像清单
 
-| 镜像 tag | 基础系统 | ES | bundled JDK | x86_64 | arm64 |
+| 镜像 tag | 基础系统 | ES | 最终 JDK | x86_64 | arm64 |
 |---|---|---|---|---|---|
-| `elasticsearch:7.17.29-uos` | UOS 20 1070a | 7.17.29 | 22.0.2 | ✅ | ✅ |
-| `elasticsearch:7.17.29-kylin` | 麒麟 V11 2503 | 7.17.29 | 22.0.2 | ✅ | ✅ |
-| `elasticsearch:8.19.26-uos` | UOS 20 1070a | 8.19.26 | 27 → 25 | ✅ | ✅ |
-| `elasticsearch:8.19.26-kylin` | 麒麟 V11 2503 | 8.19.26 | 27 | ✅ | ✅ |
-| `elasticsearch:9.5.7-uos` | UOS 20 1070a | 9.5.7 | 27 → 25 | ✅ | ✅ |
-| `elasticsearch:9.5.7-kylin` | 麒麟 V11 2503 | 9.5.7 | 27 | ✅ | ✅ |
+| `elasticsearch:7.17.29-uos` | UOS 20 1070a | 7.17.29 | Temurin 21（自带 22.0.2 被替换） | ✅ | ✅ |
+| `elasticsearch:7.17.29-kylin` | 麒麟 V11 2503 | 7.17.29 | Temurin 21（自带 22.0.2 被替换） | ✅ | ✅ |
+| `elasticsearch:8.19.26-uos` | UOS 20 1070a | 8.19.26 | Temurin 25（自带 27 被替换） | ✅ | ✅ |
+| `elasticsearch:8.19.26-kylin` | 麒麟 V11 2503 | 8.19.26 | Temurin 25（自带 27 被替换） | ✅ | ✅ |
+| `elasticsearch:9.5.7-uos` | UOS 20 1070a | 9.5.7 | Temurin 25（自带 27 被替换） | ✅ | ✅ |
+| `elasticsearch:9.5.7-kylin` | 麒麟 V11 2503 | 9.5.7 | Temurin 25（自带 27 被替换） | ✅ | ✅ |
 
-`-uos` 的 8.19/9.5 在两种架构上都要换 JDK 25（原因见下一节）。`<series>-<variant>`
+**所有 6 个镜像都替换 bundled JDK 为 Temurin LTS**：7.17 → 21，8.19/9.5 → 25，
+两个变体一致（原因见下一节）。`<series>-<variant>`
 （如 `9.5-uos`）是滚动 tag，指向该系列最新构建，同样多架构。
 
 版本基线（2026-11-25 核对）：
@@ -37,9 +38,17 @@
 - **8.19.26** —— 8.x 最新（2026-11-19），修 CVE-2026-114938（Java4Shell）；8.x 官方 EOL 为 2027-07-15
 - **9.5.7** —— 9.x 最新（2026-11-19），同一批修复 CVE-2026-114938
 
-## ⚠️ 核心约束：JDK 27 与 glibc 2.28
+## ⚠️ JDK 版本策略：按系列定，全部换成 Temurin LTS
 
-这是本方案唯一的技术卡点，先看清楚再动手。
+| 系列 | 镜像自带 JDK | 替换为 | 理由 |
+|---|---|---|---|
+| 7.17.29 | 22.0.2 | **Temurin 21** | 21 是 7.17 支持的上限；22 非 LTS |
+| 8.19.26 | 27.0.1.1+4 | **Temurin 25** | 27 非 LTS，且要求 glibc ≥ 2.34，UOS 2.28 跑不了 |
+| 9.5.7 | 27.0.1.1+4 | **Temurin 25** | 同上 |
+
+UOS 与麒麟**都替换**，同一系列在两个系统上 JDK 完全一致，排查问题时少一个变量。
+
+### 约束一：自带 JDK 27 需要 glibc ≥ 2.34
 
 | 事实 | 数值 |
 |---|---|
@@ -48,9 +57,9 @@
 | JDK 27 的 glibc 要求 | **>= 2.34** |
 | UOS 1070a | glibc **2.28** → 不满足 |
 | 麒麟 V11 2503 | glibc **2.38** → 满足 |
-| ES 7.17.29 bundled JDK | 21，要求 glibc 2.28 → 两个系统都满足 |
+| ES 7.17.29 bundled JDK | 22.0.2，要求 glibc 2.28 → 两个系统都满足 |
 
-在 UOS 上直接跑 8.19.26 或 9.5.7 会看到：
+在 UOS 上用自带 JDK 27 起 8.19.26 或 9.5.7 会看到：
 
 ```
 Error: dl failure on line 906
@@ -61,11 +70,12 @@ Error: failed /usr/share/elasticsearch/jdk/lib/server/libjvm.so,
 Dockerfile 里的构建期自检会把这种情况挡在构建阶段，不会等到 K8s 里
 CrashLoopBackOff 才发现。
 
-### 兜底：UOS + 8.19 / 9.5 换 Temurin 25
+### 约束二：8.19 不能用 JDK 21（9.5 却可以）
 
-**不要用 JDK 21。** 8.19.26 自带 JDK 27 的 entitlement 插桩是按 JDK 版本分版本的
+**这是最容易踩的坑：同一个 Temurin 21，在 9.5.7 上完全正常，在 8.19.26 上启动即崩。**
+8.19.26 的 entitlement 插桩是按 JDK 版本分版本的
 （`libs/entitlement` 是多版本 jar，有 `main23` 这类按 Java 版本分目录的类），
-换成 JDK 21 后会踩到策略没覆盖的方法，容器一起来就死：
+换成 JDK 21 后会踩到策略没覆盖的方法：
 
 ```
 fatal exception while booting Elasticsearch
@@ -80,41 +90,41 @@ Caused by: org.elasticsearch.entitlement.bridge.NotEntitledException:
 这个坑只有 CI 的冒烟测试能拦住 —— 镜像能构建成功（`java -version` 正常），
 只是启动即崩。
 
-**用 Temurin 25**：实测 8.19.26 + Temurin 25 在 UOS（glibc 2.28）上构建、启动、
-版本校验全部通过；9.5.7 同理。Temurin 的 x64 构建 glibc 基线低于 Elastic 自建
-JDK 27，所以在 2.28 上跑得起来。
+**8.19/9.5 统一用 Temurin 25**：实测 8.19.26 + Temurin 25 在 UOS（glibc 2.28）上
+构建、启动、版本校验全部通过；9.5.7 同理。Temurin 的 x64 构建 glibc 基线低于
+Elastic 自建 JDK 27，所以在 2.28 上跑得起来。
 
 ```bash
-# 1. 下载 Temurin 25 放进 vendor/
+# 1. 下载 Temurin 包放进 vendor/（两个变体共用同一份）
 #    https://github.com/adoptium/temurin25-binaries/releases
 #    文件名示例：OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz
 cp OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz vendor/
 
-# 2. 构建时指定
+# 2. 本地批量构建：build.sh 按系列自动挑包（7.17 挑 21，8.19/9.5 挑 25）
+./build.sh all
+
+# 3. 手工单镜像构建时显式指定
 docker build -f dockerfiles/es.Dockerfile \
   --build-arg BASE_IMAGE=es-base:uos \
   --build-arg ES_SERIES=8.19 \
   --build-arg ES_VERSION=8.19.26 \
   --build-arg JDK_TARBALL=OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz \
   -t elasticsearch:8.19.26-uos .
-
-# 9.5 同理，只改 ES_SERIES / ES_VERSION
 ```
 
-CI 里这段是自动的（矩阵里 uos + 8.19/9.5 的 `jdk` 字段为 `25`），也可以用
-`jdk_major` 输入覆盖成 `none` / `21` / `24` / `25` 做验证。
+CI 里这段是自动的（矩阵 `jdk` 字段：7.17 → `21`，8.19/9.5 → `25`，两个变体同值），
+也可以用 `jdk_major` 输入覆盖成 `none` / `21` / `24` / `25` 做验证。
 
 构建期自检会用替换后的 JDK 跑 `java -version`，通过才算成功。
 
 | 组合 | 结果 |
 |---|---|
-| 7.17.29 + UOS 自带 JDK 22.0.2 | ✅ 通过 |
-| 7.17.29 + 麒麟自带 JDK 22.0.2 | ✅ 通过 |
-| 8.19.26 + 麒麟自带 JDK 27 | ✅ 通过 |
-| 8.19.26 + UOS + Temurin 25 | ✅ 通过 |
-| 8.19.26 + UOS + Temurin 21 | ❌ entitlement 插桩 mismatch |
-| 9.5.7 + 麒麟自带 JDK 27 | ✅ 通过 |
-| 9.5.7 + UOS + Temurin 25 | ✅ 通过 |
+| 8.19.26 + UOS + Temurin 25 | ✅ 已通过 |
+| 8.19.26 + UOS + Temurin 21 | ❌ entitlement 插桩 mismatch（实测） |
+| 9.5.7 + UOS + Temurin 25 | ✅ 已通过 |
+| 9.5.7 + UOS + Temurin 21 | ✅ 已通过（但统一到 25，不再用 21） |
+| 7.17.29 + UOS / 麒麟 + Temurin 21 | 本轮重建验证（7.17 系列上限 21） |
+| 8.19.26 / 9.5.7 + 麒麟 + Temurin 25 | 本轮重建验证（原先用自带 27） |
 
 ## 多架构（x86_64 + arm64）
 
@@ -414,7 +424,7 @@ REGISTRY=harbor.example.com:8443 NAMESPACE=library PUSH=1 ./build.sh all
 | Actions 页面手动 `Run workflow`，`series=all` | 三个系列全建，共 12 个架构镜像 → 6 个多架构 tag |
 | `arch` 输入 | `both`（默认）/ `amd64` / `arm64`；单选一个架构时不生成多架构 manifest |
 | 手动勾 `rebuild_base` | 忽略 GHCR 上已有基础层，强制从 `base/*.Dockerfile` 重建 |
-| `jdk_major` 输入 | `auto`（默认）/ `none` / `21` / `24` / `25`，用于验证 JDK 替换 |
+| `jdk_major` 输入 | `auto`（默认，7.17→21、8.19/9.5→25）/ `none` / `21` / `24` / `25`，用于验证 JDK 替换 |
 
 `main` 分支的 push 只会跑 `setup` 判定为"非版本分支"并跳过构建，不会误报失败。
 
@@ -425,8 +435,9 @@ REGISTRY=harbor.example.com:8443 NAMESPACE=library PUSH=1 ./build.sh all
    架构决定 runner：`amd64` → `ubuntu-latest`，`arm64` → `ubuntu-24.04-arm`
 2. **准备基础层** —— 先 `docker pull ghcr.io/<owner>/es-base:<variant>-<arch>`，
    拉不到再本地构建。省掉每次 2~3 分钟的 yum/dnf 装包
-3. **按需替换 JDK** —— `uos + 8.19/9.5` 组合自动下载 Temurin 25
-   （按架构选 `x64` / `aarch64` 包）到 `vendor/`，通过 `JDK_TARBALL` 覆盖 JDK 27
+3. **替换 JDK** —— 按系列下载 Temurin LTS（7.17 → 21，8.19/9.5 → 25，
+   按架构选 `x64` / `aarch64` 包）到 `vendor/`，通过 `JDK_TARBALL` 覆盖自带 JDK。
+   UOS 与麒麟都替换，同一系列两系统 JDK 一致
 4. **构建 ES 镜像** —— 打两个 tag：`<version>-<variant>-<arch>`、`<series>-<variant>-<arch>`
 5. **冒烟测试 ×2（每个架构都跑）**
    - **明文单节点**：真启动容器、轮询 9200、校验 `version.number`
