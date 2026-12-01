@@ -76,6 +76,9 @@ on:
       arm_runner:
         description: 'arm64 用的 runner（原生 arm runner 不可用时改成 ubuntu-latest 走 QEMU）'
         default: 'ubuntu-24.04-arm'
+      version_override:
+        description: '临时覆盖版本，格式 系列=版本（多个用逗号分隔，如 9.5=9.5.8）；留空则用 versions.env'
+        default: ''
 
 # GHCR 推送需要 packages:write；GITHUB_TOKEN 足够，无需额外 PAT
 permissions:
@@ -138,6 +141,23 @@ jobs:
             VER["$k"]="$v"
           done < versions.env
           printf '版本表: '; for k in "${!VER[@]}"; do printf '%s=%s ' "$k" "${VER[$k]}"; done; echo
+
+          # ---- 1b. 临时版本覆盖（每日上游跟踪用：先构建候选版本，成功才落盘） ----
+          # 只对本次运行生效，不改仓库里的 versions.env
+          OVERRIDE="${{ inputs.version_override }}"
+          if [ -n "$OVERRIDE" ]; then
+            for kv in $(echo "$OVERRIDE" | tr ',' ' '); do
+              ok="${kv%%=*}"; ov="${kv#*=}"
+              case "$ok" in 7.17|8.19|9.5) ;; *)
+                echo "::error::version_override 里的系列 '$ok' 非法（只接受 7.17 / 8.19 / 9.5）"; exit 1 ;;
+              esac
+              case "$ov" in "$ok".*) ;; *)
+                echo "::error::version_override 的版本 '$ov' 与系列 '$ok' 不匹配"; exit 1 ;;
+              esac
+              echo "::notice::临时覆盖 $ok: ${VER[$ok]:-<未设置>} -> $ov（仅本次构建，不写回 versions.env）"
+              VER["$ok"]="$ov"
+            done
+          fi
 
           # ---- 2. 决定系列 / 变体 / 架构 / 推送 ----
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
