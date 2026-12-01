@@ -15,10 +15,13 @@ Elasticsearch **9.5.7** 的 Helm chart，运行在国产信创基础镜像上（
 
 ## 基础镜像
 
-| 变体 | tag 后缀 | 基础系统 | glibc | bundled JDK |
+| 变体 | tag 后缀 | 基础系统 | glibc | JDK |
 |---|---|---|---|---|
-| 统信 UOS | `-uos` | UOS Server 20（1070a） | 2.28 | 替换为 Temurin 25（自带 27 跑不起来） |
-| 银河麒麟 | `-kylin` | Kylin V11（2503） | 2.38 | 自带 JDK 27 直接可用 |
+| 统信 UOS | `-uos` | UOS Server 20（1070a） | 2.28 | Temurin 25（替换自带 27） |
+| 银河麒麟 | `-kylin` | Kylin V11（2503） | 2.38 | Temurin 25（替换自带 27） |
+
+自带 JDK 27 要求 glibc ≥ 2.34，UOS 2.28 跑不起来；麒麟 2.38 本来能跑，但为了两个
+系统 JDK 一致也一起替换。
 
 镜像内已装 `analysis-ik`（中文分词）与 `repository-s3`（8.x 起为内置 module），
 同一 tag 同时支持 **x86_64 与 arm64**，`docker pull` 自动选架构。
