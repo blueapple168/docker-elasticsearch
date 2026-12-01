@@ -24,6 +24,7 @@
 #   NO_CACHE=1      禁用构建缓存
 #   JDK_TARBALL     手动指定 vendor/ 下的 JDK 包名
 #                   （默认按系列自动挑：7.17 -> Temurin 21，8.19/9.5 -> Temurin 25）
+#   BUILD_DATE      写进镜像 setuptools Version 标识的日期，默认当天（YYYY.MM.DD）
 #   PLUGINS         要安装的插件，逗号分隔；默认 analysis-ik,repository-s3
 #                   设为空（PLUGINS= ./build.sh all）即不装插件，与官方镜像一致
 ###############################################################################
@@ -37,6 +38,9 @@ PUSH="${PUSH:-0}"
 NO_CACHE="${NO_CACHE:-0}"
 ARCH_IN="${ARCH:-}"
 JDK_TARBALL_IN="${JDK_TARBALL:-}"
+# 构建日期：写进镜像里 setuptools 的 Version 标识，也参与层缓存键。
+# 默认取当天，可用 BUILD_DATE=2026.12.01 覆盖（复现某次构建时用）。
+BUILD_DATE="${BUILD_DATE:-$(date +%Y.%m.%d)}"
 # 用 = 而不是 :-：显式传 PLUGINS= 空串时保持为空（关闭插件安装）
 : "${PLUGINS=analysis-ik,repository-s3}"
 
@@ -215,6 +219,7 @@ build_es() {
     --build-arg "BASE_IMAGE=${base_img}" \
     --build-arg "ES_SERIES=${series}" \
     --build-arg "ES_VERSION=${version}" \
+    --build-arg "BUILD_DATE=${BUILD_DATE}" \
     "${extra[@]}" \
     -t "$es_img" \
     .
