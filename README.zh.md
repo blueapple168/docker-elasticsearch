@@ -21,8 +21,8 @@
 
 | 镜像 tag | 基础系统 | ES | bundled JDK | x86_64 | arm64 |
 |---|---|---|---|---|---|
-| `elasticsearch:7.17.29-uos` | UOS 20 1070a | 7.17.29 | 21 | ✅ | ✅ |
-| `elasticsearch:7.17.29-kylin` | 麒麟 V11 2503 | 7.17.29 | 21 | ✅ | ✅ |
+| `elasticsearch:7.17.29-uos` | UOS 20 1070a | 7.17.29 | 22.0.2 | ✅ | ✅ |
+| `elasticsearch:7.17.29-kylin` | 麒麟 V11 2503 | 7.17.29 | 22.0.2 | ✅ | ✅ |
 | `elasticsearch:8.19.26-uos` | UOS 20 1070a | 8.19.26 | 27 → 25 | ✅ | ✅ |
 | `elasticsearch:8.19.26-kylin` | 麒麟 V11 2503 | 8.19.26 | 27 | ✅ | ✅ |
 | `elasticsearch:9.5.7-uos` | UOS 20 1070a | 9.5.7 | 27 → 25 | ✅ | ✅ |
@@ -108,8 +108,8 @@ CI 里这段是自动的（矩阵里 uos + 8.19/9.5 的 `jdk` 字段为 `25`）�
 
 | 组合 | 结果 |
 |---|---|
-| 7.17.29 + UOS 自带 JDK 21 | ✅ 通过 |
-| 7.17.29 + 麒麟自带 JDK 21 | ✅ 通过 |
+| 7.17.29 + UOS 自带 JDK 22.0.2 | ✅ 通过 |
+| 7.17.29 + 麒麟自带 JDK 22.0.2 | ✅ 通过 |
 | 8.19.26 + 麒麟自带 JDK 27 | ✅ 通过 |
 | 8.19.26 + UOS + Temurin 25 | ✅ 通过 |
 | 8.19.26 + UOS + Temurin 21 | ❌ entitlement 插桩 mismatch |
@@ -148,6 +148,87 @@ runner（不走 QEMU 模拟，速度和稳定性都更好）。两个架构分�
 
 > arm64 镜像只在原生 arm runner 上做了**冒烟测试**（真启动容器、真连 9200 校验版本），
 > 不是"能 build 就算过"。glibc / JDK 这类问题只有启动才暴露。
+
+## 插件：analysis-ik 与 repository-s3
+
+三个系列默认都装这两个插件，构建期从 `vendor/plugins/` **离线**安装：
+
+| 插件 | 作用 | 7.17 | 8.19 / 9.5 |
+|---|---|---|---|
+| `analysis-ik` | 中文分词，提供 `ik_max_word` / `ik_smart` | ✅ 装 | ✅ 装 |
+| `repository-s3` | 快照直接写 S3 / MinIO / OSS | ✅ 装（独立插件） | 内置 module，无需装 |
+
+**`repository-s3` 在 8.x 之后已经变成内置 module**（`modules/repository-s3`），官方
+也不再发布 `repository-s3-8.19.26.zip` / `-9.5.7.zip`（实测 404）。所以同一条
+`ES_PLUGINS=analysis-ik,repository-s3` 可以在三个系列上通用：Dockerfile 发现 zip
+不存在、且 `modules/<name>` 存在时，只打印一行说明并跳过，不中断构建。
+
+### 版本必须精确匹配
+
+IK 的 `plugin-descriptor.properties` 里 `elasticsearch.version` 必须与 ES 的 patch
+版本**完全一致**，差一个 patch 都会被拒绝加载：
+
+```
+Plugin [analysis-ik] was built for Elasticsearch version 8.19.25
+but version 8.19.26 is running
+```
+
+本仓库三个包实测全部精确匹配（`elasticsearch.version` 分别是
+7.17.29 / 8.19.26 / 9.5.7），来自 IK 官方发布站：
+
+```
+https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-<version>.zip
+```
+
+> IK 已从 GitHub Releases 迁到 `release.infinilabs.com`，
+> `github.com/medcl/elasticsearch-analysis-ik/releases` 不再上传新包。
+
+### 用法
+
+默认就装，不需要额外参数：
+
+```bash
+docker run -d --name es9 -p 9200:9200 \
+  -e discovery.type=single-node \
+  -e ELASTIC_PASSWORD='Es_2026#Test' \
+  ghcr.io/blueapple168/elasticsearch:9.5.7-uos
+```
+
+验证 IK 真的在分词：
+
+```bash
+curl -s -X POST localhost:9200/_analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"analyzer":"ik_max_word","text":"中国石油天然气集团有限公司"}'
+# 期望分出 中国 / 石油 / 天然气 / 集团 / 有限公司 ...
+```
+
+列出已装插件：
+
+```bash
+docker exec es9 bin/elasticsearch-plugin list
+```
+
+### 不装插件
+
+需要与官方镜像完全一致的空 `plugins/` 时，构建时置空即可：
+
+```bash
+PLUGINS= ./build.sh 9.5
+# 或
+docker build --build-arg ES_PLUGINS= ...
+```
+
+### 内网离线
+
+插件包只有 4~5 MB，可以直接放进 `vendor/plugins/` 随仓库分发：
+
+```
+vendor/plugins/analysis-ik-9.5.7.zip
+vendor/plugins/repository-s3-7.17.29.zip   # 仅 7.17 需要
+```
+
+有外网时 `build.sh` 与 CI 会自动下载；文件已存在则直接复用，不重复下载。
 
 ## xpack 安全：密码、HTTPS、集群证书
 

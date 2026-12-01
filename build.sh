@@ -23,6 +23,8 @@
 #   PUSH=1          构建完自动 push
 #   NO_CACHE=1      禁用构建缓存
 #   JDK_TARBALL     手动指定 vendor/ 下的 JDK 包名（默认自动挑对应架构的 Temurin 25）
+#   PLUGINS         要安装的插件，逗号分隔；默认 analysis-ik,repository-s3
+#                   设为空（PLUGINS= ./build.sh all）即不装插件，与官方镜像一致
 ###############################################################################
 set -euo pipefail
 
@@ -34,6 +36,8 @@ PUSH="${PUSH:-0}"
 NO_CACHE="${NO_CACHE:-0}"
 ARCH_IN="${ARCH:-}"
 JDK_TARBALL_IN="${JDK_TARBALL:-}"
+# 用 = 而不是 :-：显式传 PLUGINS= 空串时保持为空（关闭插件安装）
+: "${PLUGINS=analysis-ik,repository-s3}"
 
 DOCKER_BUILD_ARGS=()
 [ "$NO_CACHE" = "1" ] && DOCKER_BUILD_ARGS+=(--no-cache)
@@ -119,6 +123,37 @@ pick_jdk() {
   if [ -e "${cand[0]}" ]; then echo "${cand[0]}"; else echo ""; fi
 }
 
+# 插件包预下载到 vendor/plugins/，Dockerfile 只从本地文件安装（内网可复现）。
+# repository-s3 只有 7.17 需要：8.19/9.5 已把它内置成 modules/repository-s3，
+# 官方在 artifacts.elastic.co 上不再发布这两个系列的独立 zip（实测 404）。
+prepare_plugins() {
+  local series="$1" version="$2"
+  [ -n "$PLUGINS" ] || return 0
+  mkdir -p vendor/plugins
+
+  local ik="vendor/plugins/analysis-ik-${version}.zip"
+  if [ -f "$ik" ]; then
+    ok "复用已下载的 IK 包 $(basename "$ik")"
+  else
+    log "下载 IK ${version}"
+    curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+         --connect-timeout 20 -o "$ik" \
+         "https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-${version}.zip"
+  fi
+
+  if [ "$series" = "7.17" ]; then
+    local s3="vendor/plugins/repository-s3-${version}.zip"
+    if [ -f "$s3" ]; then
+      ok "复用已下载的 repository-s3 包 $(basename "$s3")"
+    else
+      log "下载 repository-s3 ${version}"
+      curl -fSL --http1.1 --retry 10 --retry-delay 5 --retry-all-errors \
+           --connect-timeout 20 -o "$s3" \
+           "https://artifacts.elastic.co/downloads/elasticsearch-plugins/repository-s3/repository-s3-${version}.zip"
+    fi
+  fi
+}
+
 build_base() {
   local variant="$1" arch="$2"
   local img platform=()
@@ -142,12 +177,18 @@ build_es() {
   jdk="$(pick_jdk "$series" "$variant" "$arch")"
   [ "$ARCH_SUFFIX" = "1" ] && platform=(--platform "linux/$arch")
 
+  prepare_plugins "$series" "$version"
+
   log "构建 Elasticsearch ${version} @ ${variant}/${arch}"
   local extra=()
   if [ -n "$jdk" ]; then
     [ -f "$jdk" ] || die "找不到 JDK 包: $jdk"
     log "替换 bundled JDK -> $(basename "$jdk")"
     extra+=(--build-arg "JDK_TARBALL=$(basename "$jdk")")
+  fi
+  if [ -n "$PLUGINS" ]; then
+    log "安装插件 -> ${PLUGINS}"
+    extra+=(--build-arg "ES_PLUGINS=${PLUGINS}")
   fi
 
   docker build "${DOCKER_BUILD_ARGS[@]}" "${platform[@]}" \

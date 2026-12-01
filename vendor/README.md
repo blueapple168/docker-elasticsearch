@@ -25,19 +25,25 @@ vendor/tini-arm64
 
 ## 3. 替换用 JDK（UOS + 8.19 / 9.5 必需）
 
-UOS 1070a 是 glibc 2.28，跑不了 ES 8.19 和 9.5 自带的 JDK 27。需要放一份 JDK 21：
+UOS 1070a 是 glibc 2.28，跑不了 ES 8.19 和 9.5 自带的 JDK 27。需要放一份 **Temurin 25**：
 
 ```
-vendor/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
+vendor/OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz
 ```
 
-来源：<https://github.com/adoptium/temurin21-binaries/releases>
+来源：<https://github.com/adoptium/temurin25-binaries/releases>
 
 构建时通过 `--build-arg JDK_TARBALL=<上面的文件名>` 启用，脚本会替换
-`/usr/share/elasticsearch/jdk` 整个目录。
+`/usr/share/elasticsearch/jdk` 整个目录。`build.sh` 会自动挑对应架构
+（x64 / aarch64）的那一份，不需要手动传。
+
+> **必须用 25，不能用 21。** 8.19.26 换成 JDK 21 后镜像能构建成功、`java -version`
+> 也正常，但一启动就抛 `NotEntitledException: ... CalendarDataProvider.<init>()` ——
+> ES 的 entitlement 插桩按 JDK 版本分版本（`libs/entitlement` 是多版本 jar）。
+> 同一个 JDK 21 在 9.5.7 上却是正常的。Temurin 25 在 UOS 上实测构建 + 启动 + 校验全通过。
 
 麒麟 V11 是 glibc 2.38，自带 JDK 27 可以直接用，不需要这一步。
-7.17.29 自带 JDK 21，两个系统都不需要替换。
+7.17.29 自带 JDK 22.0.2（不是 21），两个系统都满足，不需要替换。
 
 ## 4. 麒麟内网 yum repo（可选）
 
@@ -47,6 +53,27 @@ vendor/kylin-internal.repo
 
 如果麒麟基础镜像自带的源在内网不可达，可以放一份内网 repo 文件。
 当前 `base/kylin.Dockerfile` 默认使用镜像自带源。
+
+## 5. 插件包（可选，但内网强烈建议预置）
+
+```
+vendor/plugins/analysis-ik-7.17.29.zip
+vendor/plugins/analysis-ik-8.19.26.zip
+vendor/plugins/analysis-ik-9.5.7.zip
+vendor/plugins/repository-s3-7.17.29.zip    # 只有 7.17 需要
+```
+
+文件名格式必须是 `<插件名>-<ES 版本>.zip`，Dockerfile 按这个规则去找。
+通过 `--build-arg ES_PLUGINS=analysis-ik,repository-s3` 启用。
+
+- **analysis-ik**：`https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-<version>.zip`
+  （每个约 4 MB，`plugin-descriptor.properties` 里的 `elasticsearch.version` 必须
+  与 ES 版本**精确一致**，否则拒绝加载）
+- **repository-s3**：`https://artifacts.elastic.co/downloads/elasticsearch-plugins/repository-s3/repository-s3-<version>.zip`
+  （约 5 MB。**只有 7.17 有独立包**；8.19 / 9.5 已内置成 `modules/repository-s3`，
+  官方不发布这两个系列的 zip，Dockerfile 会自动跳过）
+
+有外网时 `build.sh` 与 CI 会自动下载到本目录，已存在则复用，不重复下载。
 
 ## 为什么不用 git-lfs
 
