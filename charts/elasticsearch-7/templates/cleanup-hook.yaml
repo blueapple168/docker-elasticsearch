@@ -9,21 +9,8 @@
 {{- $keepSecret := ternary "true" "false" .Values.security.keepSecretOnUninstall -}}
 {{- $selfSignedTls := include "es.tlsSelfSigned" . -}}
 {{- $tlsUsed := include "es.tlsUsed" . -}}
-{{- /* 只有 chart 自己创建的 Secret 才允许删；引用用户已有 Secret 时绝不能碰 */}}
+{{- /* 只有 chart 自己创建的 Secret 才允许删；引用已有 Secret 时绝不能碰 */ -}}
 {{- $authManaged := and .Values.security.enabled (not .Values.security.existingSecret) -}}
-{{/*
-  卸载清理 Hook
-  ------------
-  helm uninstall 不会删除 StatefulSet volumeClaimTemplates 生成的 PVC，
-  也不会清理 chart 自己签发的 TLS 证书 Secret。这里用 post-delete Hook
-  做完整回收（cluster / standalone 两种模式逻辑相同）：
-
-    ServiceAccount/Role/RoleBinding (weight 0) → Job (weight 0)
-
-  RBAC 的 delete-policy 只设 before-hook-creation（不设 hook-succeeded），
-  因为非 Job 类型的 hook 一旦创建即被视为成功，会被立刻删掉，Job 就没权限了。
-  收尾由 Job 自己在最后一步删掉这三个对象，做到零残留。
-*/}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -57,7 +44,6 @@ rules:
   - apiGroups: [""]
     resources: ["secrets", "services", "configmaps"]
     verbs: ["get", "list", "delete"]
-  # 收尾删除 Hook 自身
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
     verbs: ["get", "delete"]
@@ -108,8 +94,6 @@ spec:
         app.kubernetes.io/component: cleanup
     spec:
       restartPolicy: Never
-      # 关键：必须显式指定专用 SA。漏了这一行会跑在 default SA 上，
-      # 所有删除请求都是 403，脚本还会"成功"退出。
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true
       {{- with include "es.pullSecrets" . }}
@@ -148,14 +132,6 @@ spec:
           command: ["/bin/bash", "-c"]
           resources:
             {{- toYaml .Values.cleanup.resources | nindent 12 }}
-          {{- /*
-            下面 args 里刻意不写注释：它会被原样渲染进 Job 的 pod spec，
-            kubectl describe / 平台 UI 里很吵。两个关键点记在这里：
-            1. 必须显式指定专用 SA，漏了会跑在 default SA 上，删除请求全 403，
-               脚本还会"成功"退出；
-            2. RBAC 生效有 informer 传播延迟，Job 启动瞬间 RoleBinding 还没进
-               authorizer 缓存，所以先探测能 list pods 再动手。
-          */}}
           args:
             - |
               set -uo pipefail
