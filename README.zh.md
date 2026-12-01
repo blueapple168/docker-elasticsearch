@@ -454,8 +454,51 @@ REGISTRY=harbor.example.com:8443 NAMESPACE=library PUSH=1 ./build.sh all
 | `arch` 输入 | `both`（默认）/ `amd64` / `arm64`；单选一个架构时不生成多架构 manifest |
 | 手动勾 `rebuild_base` | 忽略 GHCR 上已有基础层，强制从 `base/*.Dockerfile` 重建 |
 | `jdk_major` 输入 | `auto`（默认，7.17→21、8.19/9.5→25）/ `none` / `21` / `24` / `25`，用于验证 JDK 替换 |
+| 每天 UTC 01:17 定时 | `daily-upstream-check.yml` 探测到新补丁版本时，自动 dispatch 对应分支构建（见下一节） |
 
 `main` 分支的 push 只会跑 `setup` 判定为"非版本分支"并跳过构建，不会误报失败。
+
+### 每日上游版本跟踪
+
+`.github/workflows/daily-upstream-check.yml`，每天 UTC 01:17（北京 09:17）自动跑一次，
+发现 7.17 / 8.19 / 9.5 出了新补丁版本就自动构建，成功后才把新版本写回 `versions.env`。
+
+**为什么只在 `main`**：GitHub 的 `schedule` 只会在默认分支上触发，版本分支里的同名
+workflow 永远不会被定时唤醒。
+
+**探测口径**：直接对 `artifacts.elastic.co` 的下载直链做 HEAD 探测 —— 这个 URL 就是
+`es.Dockerfile` 里真正下载的那一个，`200` 即代表能构建。比查 API 更准：
+7.17 已 EOL，`artifacts-api.elastic.co/v1/versions` 里根本查不到它。
+
+```bash
+curl -sI https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-9.5.8-linux-x86_64.tar.gz
+```
+
+**流程**：
+
+| 步骤 | 动作 |
+|---|---|
+| 1 | 读 `origin/<系列>:versions.env` 得到当前锁定版本 |
+| 2 | 从锁定版本往后探 8 个补丁号，取存在的最大者 |
+| 3 | 有更新 → `dispatch` 对应分支的 `build-es.yml`，带 `version_override=<系列>=<新版本>` |
+| 4 | 等构建跑完（`gh run watch`），**成功才**把新版本写回该分支的 `versions.env` |
+| 5 | 失败则 `versions.env` 保持不动，不会留下"版本是新的、镜像没建出来"的状态 |
+
+`version_override` 只对本次运行生效、不写盘，所以第 3 步和第 4 步是解耦的。
+
+**两个额外保障**：
+
+- **月度心跳**：GitHub 在仓库 60 天无任何活动后会自动禁用定时任务。工作流每月第一次
+  运行会提交一次 `.github/upstream-state.json`，把 cron 续上。
+- **版本线提示**：摘要里会提示"某系列已被更高的小版本线接替"（当前 9.5 已被 9.6 接替）
+  和"某系列不在上游活跃版本线中"（7.17 已 EOL）。**只提示，不自动跟进** —— 跨小版本线
+  涉及 JDK、插件、配置项兼容性，必须人工判断。
+
+手动跑一次只看报告不构建：
+
+```bash
+gh workflow run daily-upstream-check.yml --ref main -f dry_run=true
+```
 
 ### 流水线做了什么
 
@@ -633,24 +676,27 @@ sysctl -w vm.max_map_count=262144
 
 `charts/` 下有三个 chart，分别对应三个系列，模板逻辑完全一致：
 
-| chart | ES 版本 | 默认镜像 tag |
+| chart | ES 版本 | 默认镜像 |
 |---|---|---|
-| `elasticsearch-7` | 7.17.29 | `7.17.29-uos` |
-| `elasticsearch-8` | 8.19.26 | `8.19.26-uos` |
-| `elasticsearch-9` | 9.5.7 | `9.5.7-uos` |
+| `elasticsearch-7` | 7.17.29 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:7.17.29-uos` |
+| `elasticsearch-8` | 8.19.26 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:8.19.26-uos` |
+| `elasticsearch-9` | 9.5.7 | `mcr.dev.mop.cnpc:8443/library/elasticsearch:9.5.7-uos` |
 
 ```bash
 # 集群模式（3 节点，自动组建，带密码）
 helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
-  --set security.password='Es_2026#Prod'
+  --set security.password='Es_2026#Prod' \
+  --set image.pullSecrets[0].name=mcr-cred
 
 # 单机模式
 helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
-  --set architecture=standalone
+  --set architecture=standalone \
+  --set image.pullSecrets[0].name=mcr-cred
 
 # 集群 + 节点间 TLS + 对外 HTTPS
 helm install es ./charts/elasticsearch-8 -n elastic --create-namespace \
-  --set tls.transport.enabled=true --set tls.http.enabled=true
+  --set tls.transport.enabled=true --set tls.http.enabled=true \
+  --set image.pullSecrets[0].name=mcr-cred
 ```
 
 四个核心能力：
