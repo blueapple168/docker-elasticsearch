@@ -10,9 +10,7 @@ metadata:
 spec:
   type: ClusterIP
   clusterIP: None
-  # 关键：pod 未 Ready 时也要能解析。
-  # ES 组建集群靠 seed_hosts 互相发现，如果 DNS 只返回 Ready 的 pod，
-  # 所有节点在启动阶段都解析不到对方，集群永远建不起来（互相等死锁）。
+  # pod 未 Ready 也要能解析，否则组建集群时 seed_hosts 互相解析不到会死锁
   publishNotReadyAddresses: true
   ports:
     - name: http

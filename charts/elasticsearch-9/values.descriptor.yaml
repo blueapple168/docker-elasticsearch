@@ -50,7 +50,7 @@ descriptors:
     x-descriptors:
       - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
       - 'urn:alm:descriptor:com.tectonic.ui:text'
-      - 'urn:alm:descriptor:com.tectonic.default:ghcr.io'
+      - 'urn:alm:descriptor:com.tectonic.default:mcr.dev.mop.cnpc:8443'
       - 'urn:alm:descriptor:label:en:Registry Address'
       - 'urn:alm:descriptor:label:zh:镜像仓库地址'
       - 'urn:alm:descriptor:description:en:Image registry address, leave empty to use repository directly'
@@ -60,7 +60,7 @@ descriptors:
     x-descriptors:
       - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
       - 'urn:alm:descriptor:com.tectonic.ui:text'
-      - 'urn:alm:descriptor:com.tectonic.default:blueapple168/elasticsearch'
+      - 'urn:alm:descriptor:com.tectonic.default:library/elasticsearch'
       - 'urn:alm:descriptor:label:en:Image Repository'
       - 'urn:alm:descriptor:label:zh:镜像名称'
       - 'urn:alm:descriptor:description:en:Image repository, e.g. library/elasticsearch'
