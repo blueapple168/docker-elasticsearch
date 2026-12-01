@@ -33,6 +33,10 @@ ARG ES_TARBALL_BASE=https://artifacts.elastic.co/downloads/elasticsearch
 # UOS 1070a 是 glibc 2.28，跑不了 8.19 自带的 JDK 27，必须用这个换成 JDK 21。
 # 例：--build-arg JDK_TARBALL=OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
 ARG JDK_TARBALL=""
+# 可选：要安装的插件，逗号分隔。插件包须预先放在 vendor/plugins/<name>-<version>.zip。
+# 例：--build-arg ES_PLUGINS=analysis-ik,repository-s3
+# 留空则与官方镜像一致（plugins/ 为空）。
+ARG ES_PLUGINS=""
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -148,6 +152,43 @@ RUN set -eux; \
     echo "${tini_sum}  /tmp/tini" | sha256sum -c -; \
     mv /tmp/tini /bin/tini; \
     chmod 0555 /bin/tini
+
+# -----------------------------------------------------------------------------
+# 插件安装（analysis-ik 中文分词 / repository-s3 对象存储快照仓库）
+#
+# 只从本地文件装，不联网 —— 插件包由 CI 或 build.sh 预下载到
+# vendor/plugins/<name>-<version>.zip，内网环境同样可复现。
+#
+# 两个刻意为之的设计：
+#   1. ES_PLUGINS 为空 = 一个插件都不装，镜像与官方 docker 镜像完全一致
+#   2. 找不到对应 zip 时只跳过并打印原因，不中断构建 ——
+#      repository-s3 在 8.x/9.x 已经是内置 module（modules/repository-s3），
+#      本来就不需要装；同一条 build-arg 可以在三个系列上通用
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    cd /usr/share/elasticsearch; \
+    if [ -z "${ES_PLUGINS}" ]; then \
+        echo "==> ES_PLUGINS 为空，不安装任何插件（与官方镜像一致）"; \
+        exit 0; \
+    fi; \
+    for p in $(echo "${ES_PLUGINS}" | tr ',' ' '); do \
+        zip="/tmp/vendor/plugins/${p}-${ES_VERSION}.zip"; \
+        if [ ! -f "${zip}" ]; then \
+            echo "==> 跳过 ${p}：未提供 ${zip}"; \
+            if [ -d "modules/${p}" ]; then \
+                echo "    （${p} 在 ${ES_SERIES} 中已是内置 module，无需安装）"; \
+            fi; \
+            continue; \
+        fi; \
+        echo "==> 安装插件 ${p}  <=  ${zip}"; \
+        bin/elasticsearch-plugin install --batch "file://${zip}"; \
+    done; \
+    : "=== 插件文件套用镜像统一权限：可执行 0555、普通文件 0444 ===" ; \
+    find plugins -mindepth 1 -type d -exec chmod 0555 {} +; \
+    find plugins -mindepth 1 -type f -perm /111 -exec chmod 0555 {} +; \
+    find plugins -mindepth 1 -type f ! -perm /111 -exec chmod 0444 {} +; \
+    echo "==> 已安装插件清单："; \
+    bin/elasticsearch-plugin list || true
 
 # =============================================================================
 # 运行阶段：干净的基础镜像 + 拷入 ES，不带 curl/编译工具等构建期残留
