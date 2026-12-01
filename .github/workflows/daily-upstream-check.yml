@@ -153,8 +153,10 @@ jobs:
 
       # 心跳：GitHub 在仓库 60 天无任何活动后会自动禁用定时任务。
       # 每月第一次运行提交一次状态文件，保证 cron 不会被静默关掉。
+      # continue-on-error：万一 main 有分支保护导致推不上去，也不能挡住后面的构建。
       - name: 月度心跳
         if: github.event_name == 'schedule'
+        continue-on-error: true
         run: |
           set -euo pipefail
           STAMP="$(date -u +%Y-%m)"
@@ -214,8 +216,8 @@ jobs:
             -f series="$S" \
             -f variants="uos,kylin" \
             -f arch="both" \
-            -F push=true \
-            -F rebuild_base=false \
+            -f push="true" \
+            -f rebuild_base="false" \
             -f jdk_major="auto" \
             -f arm_runner="ubuntu-24.04-arm" \
             -f version_override="${S}=${NEW}"
