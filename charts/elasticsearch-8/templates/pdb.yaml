@@ -1,0 +1,19 @@
+{{- $isCluster := include "es.isCluster" . -}}
+{{- /*
+  单机模式只有 1 个 Pod，minAvailable>=1 会让节点驱逐永久阻塞，
+  因此该模式下不渲染 PDB（values 里开了也不生效）。
+*/ -}}
+{{- if and .Values.podDisruptionBudget.enabled $isCluster }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "es.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "es.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "es.selectorLabels" . | nindent 6 }}
+{{- end }}
