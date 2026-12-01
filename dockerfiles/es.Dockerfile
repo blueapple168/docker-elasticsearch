@@ -29,9 +29,10 @@ FROM ${BASE_IMAGE} AS builder
 ARG ES_VERSION=7.17.29
 ARG ES_SERIES=7.17
 ARG ES_TARBALL_BASE=https://artifacts.elastic.co/downloads/elasticsearch
-# 可选：用 vendor/ 下的 JDK 包替换 bundled JDK。
-# UOS 1070a 是 glibc 2.28，跑不了 8.19 自带的 JDK 27，必须用这个换成 JDK 21。
+# 可选：用 vendor/ 下的 JDK 包替换 bundled JDK（Temurin LTS）。
+# 本项目三个系列都替换：7.17 -> JDK 21，8.19/9.5 -> JDK 25。
 # 例：--build-arg JDK_TARBALL=OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
+#     --build-arg JDK_TARBALL=OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz
 ARG JDK_TARBALL=""
 # 可选：要安装的插件，逗号分隔。插件包须预先放在 vendor/plugins/<name>-<version>.zip。
 # 例：--build-arg ES_PLUGINS=analysis-ik,repository-s3
@@ -123,7 +124,7 @@ RUN set -eux; \
         echo "  麒麟 V11 2503 是 glibc 2.38 —— 满足" >&2; \
         echo "缺失的共享库 / 符号：" >&2; \
         ldd ./jdk/bin/java 2>&1 | grep 'not found' >&2 || true; \
-        echo "应对：加 --build-arg JDK_TARBALL=<vendor 里的 JDK21 包名>，见 README。" >&2; \
+        echo "应对：加 --build-arg JDK_TARBALL=<vendor 里的 Temurin 包名>，见 README。" >&2; \
         exit 1; \
     fi
 

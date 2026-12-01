@@ -23,27 +23,36 @@ vendor/tini-arm64
 
 版本 0.19.0。有外网时会自动下载并校验 sha256。
 
-## 3. 替换用 JDK（UOS + 8.19 / 9.5 必需）
+## 3. 替换用 JDK（Temurin LTS，6 个镜像都要）
 
-UOS 1070a 是 glibc 2.28，跑不了 ES 8.19 和 9.5 自带的 JDK 27。需要放一份 **Temurin 25**：
+三个系列都替换镜像自带的 JDK，**两个变体（UOS / 麒麟）都要**，同一系列 JDK 一致：
+
+| 系列 | 放这个包 | 覆盖掉 |
+|---|---|---|
+| 7.17.29 | `OpenJDK21U-jdk_x64_linux_hotspot_*.tar.gz` | 自带 22.0.2 |
+| 8.19.26 | `OpenJDK25U-jdk_x64_linux_hotspot_*.tar.gz` | 自带 27 |
+| 9.5.7 | `OpenJDK25U-jdk_x64_linux_hotspot_*.tar.gz` | 自带 27 |
 
 ```
+vendor/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
 vendor/OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz
 ```
 
-来源：<https://github.com/adoptium/temurin25-binaries/releases>
+来源：<https://github.com/adoptium/temurin21-binaries/releases>、
+<https://github.com/adoptium/temurin25-binaries/releases>
 
 构建时通过 `--build-arg JDK_TARBALL=<上面的文件名>` 启用，脚本会替换
-`/usr/share/elasticsearch/jdk` 整个目录。`build.sh` 会自动挑对应架构
-（x64 / aarch64）的那一份，不需要手动传。
+`/usr/share/elasticsearch/jdk` 整个目录。`build.sh` 按系列自动挑（7.17 找 21，
+8.19/9.5 找 25）并按架构选 `x64` / `aarch64`，不需要手动传。
 
-> **必须用 25，不能用 21。** 8.19.26 换成 JDK 21 后镜像能构建成功、`java -version`
-> 也正常，但一启动就抛 `NotEntitledException: ... CalendarDataProvider.<init>()` ——
-> ES 的 entitlement 插桩按 JDK 版本分版本（`libs/entitlement` 是多版本 jar）。
-> 同一个 JDK 21 在 9.5.7 上却是正常的。Temurin 25 在 UOS 上实测构建 + 启动 + 校验全通过。
+> **8.19 必须用 25，不能用 21。** 8.19.26 换成 JDK 21 后镜像能构建成功、
+> `java -version` 也正常，但一启动就抛 `NotEntitledException: ...
+> CalendarDataProvider.<init>()` —— ES 的 entitlement 插桩按 JDK 版本分版本
+> （`libs/entitlement` 是多版本 jar）。同一个 JDK 21 在 9.5.7 上却是正常的。
+> 所以只能按系列分别定版本：7.17 → 21，8.19/9.5 → 25。
 
-麒麟 V11 是 glibc 2.38，自带 JDK 27 可以直接用，不需要这一步。
-7.17.29 自带 JDK 22.0.2（不是 21），两个系统都满足，不需要替换。
+UOS 1070a 是 glibc 2.28，自带 JDK 27 要求 glibc ≥ 2.34，根本跑不起来；
+麒麟 V11 是 glibc 2.38 本来能跑，但为了两个系统 JDK 完全一致也一起替换。
 
 ## 4. 麒麟内网 yum repo（可选）
 

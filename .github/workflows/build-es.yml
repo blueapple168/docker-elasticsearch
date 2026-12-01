@@ -13,9 +13,13 @@
 #      （不用 QEMU 模拟，快且稳）；arm runner 不可用时用 arm_runner 输入切回
 #      ubuntu-latest 走 QEMU 兜底
 #   2. 基础层 es-base:<variant>-<arch> 先落地，再作为 BASE_IMAGE 喂给 es.Dockerfile
-#   3. UOS 1070a 是 glibc 2.28，跑不了 ES 8.19/9.5 自带的 JDK 27，
-#      该组合自动下载 Temurin 25 并通过 JDK_TARBALL 替换（矩阵里的 jdk 字段）
-#      注意不能用 JDK 21：8.19.26 的 entitlement 插桩在 21 上启动即崩
+#   3. JDK 统一替换成 Temurin LTS，两个变体（UOS / 麒麟）都换：
+#        7.17     -> Temurin 21
+#        8.19/9.5 -> Temurin 25
+#      按系列定版本而不是一刀切 25，原因：ES 8.16+ 的 entitlement 是多版本 jar、
+#      按 JDK 版本插桩，8.19.26 在 JDK 21 上启动即崩（NotEntitledException:
+#      CalendarDataProvider.<init>()），而同一个 21 在 9.5.7 上却完全正常。
+#      顺带解决了 UOS 1070a（glibc 2.28）跑不了 8.19/9.5 自带 JDK 27 的问题。
 #   4. 每个架构镜像跑两条冒烟测试：
 #        a. 明文单节点 —— 基本可用性 + 版本校验
 #        b. xpack + elastic 密码 + HTTPS —— 现场 openssl 签证书，真连 https 校验
@@ -67,7 +71,7 @@ on:
         type: boolean
         default: false
       jdk_major:
-        description: 'UOS 上替换用 JDK 大版本：auto / none / 21 / 24 / 25（none = 用自带 JDK）'
+        description: '替换用 JDK 大版本：auto（7.17→21，8/9→25）/ none / 21 / 24 / 25'
         default: 'auto'
       arm_runner:
         description: 'arm64 用的 runner（原生 arm runner 不可用时改成 ubuntu-latest 走 QEMU）'
@@ -190,13 +194,21 @@ jobs:
                 *) echo "::warning::跳过未知变体 '$v'（只支持 uos / kylin）"; continue ;;
               esac
 
-              # 是否替换 bundled JDK：UOS(glibc 2.28) 跑不了 8.x/9.x 自带的 JDK 27
-              # 用 25 而不是 21：8.19.26 的 entitlement 插桩在 21 上启动即崩
+              # JDK 版本：按系列统一替换 bundled JDK，两个变体都换
+              #   7.17     -> Temurin 21（LTS，7.17 支持的上限）
+              #   8.19/9.5 -> Temurin 25（LTS）
+              # 为什么 8.19 不能用 21：ES 8.16+ 的 entitlement 插桩按 JDK 版本
+              # 分版本（libs/entitlement 是多版本 jar），8.19.26 在 21 上启动即崩
+              # NotEntitledException: CalendarDataProvider.<init>()，而同一个 21
+              # 在 9.5.7 上却正常 —— 所以只能按系列分别定版本。
               JDK_VER=""
               case "$JDK_MAJOR" in
                 none)     JDK_VER="" ;;
                 21|24|25) JDK_VER="$JDK_MAJOR" ;;
-                *)        if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JDK_VER="25"; fi ;;
+                *)        case "$s" in
+                            7.17) JDK_VER="21" ;;
+                            *)    JDK_VER="25" ;;
+                          esac ;;
               esac
 
               for a in $ARCH_LIST; do
@@ -242,7 +254,10 @@ jobs:
                 case "$JDK_MAJOR" in
                   none)     JV="" ;;
                   21|24|25) JV="$JDK_MAJOR" ;;
-                  *)        if [ "$v" = "uos" ] && [ "$s" != "7.17" ]; then JV="25"; fi ;;
+                  *)        case "$s" in
+                              7.17) JV="21" ;;
+                              *)    JV="25" ;;
+                            esac ;;
                 esac
                 for a in $ARCH_LIST; do
                   case "$a" in amd64) R="ubuntu-latest" ;; arm64) R="$ARM_RUNNER" ;; esac
@@ -334,9 +349,10 @@ jobs:
             sh -c 'uname -m; ldd --version 2>/dev/null | sed -n 1p' || true
 
       # ---------------------------------------------------------------------
-      # UOS + 8.19/9.5：下载 Temurin 塞进 vendor/，覆盖 bundled JDK 27
+      # 下载 Temurin 塞进 vendor/，覆盖镜像自带的 bundled JDK
+      #   7.17 -> 21（7.17 支持的上限），8.19/9.5 -> 25
       # ---------------------------------------------------------------------
-      - name: 准备替换用 JDK ${{ matrix.jdk }}（仅 UOS + 8.x/9.x）
+      - name: 准备替换用 JDK ${{ matrix.jdk }}（Temurin LTS）
         if: matrix.jdk != ''
         id: jdk
         run: |

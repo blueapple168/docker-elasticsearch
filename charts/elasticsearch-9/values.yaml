@@ -2,8 +2,8 @@
 # Elasticsearch 9.5.7 Helm Chart —— 运行于国产信创基础镜像
 #
 # 基础镜像（两个变体，镜像内均为官方 9.5.7 发行包重建产物）：
-#   统信 UOS Server 20（1070a）  glibc 2.28，镜像 tag 后缀 -uos（需 Temurin 25 替换 bundled JDK 27）
-#   银河麒麟 V11（2503）         glibc 2.38，镜像 tag 后缀 -kylin（bundled JDK 27 直接可用）
+#   统信 UOS Server 20（1070a）  glibc 2.28，镜像 tag 后缀 -uos（Temurin 25 替换 bundled JDK 27）
+#   银河麒麟 V11（2503）         glibc 2.38，镜像 tag 后缀 -kylin（同样替换为 Temurin 25）
 # 镜像内容：Elasticsearch 9.5.7 + analysis-ik（中文分词）+ repository-s3（内置 module），
 #          数据目录 /usr/share/elasticsearch/data，容器以 uid=1000 / gid=0 非 root 运行
 #
