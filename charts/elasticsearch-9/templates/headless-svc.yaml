@@ -1,0 +1,27 @@
+{{- $isCluster := include "es.isCluster" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "es.headlessName" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "es.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ ternary "cluster" "standalone" (not (empty $isCluster)) }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  # 关键：pod 未 Ready 时也要能解析。
+  # ES 组建集群靠 seed_hosts 互相发现，如果 DNS 只返回 Ready 的 pod，
+  # 所有节点在启动阶段都解析不到对方，集群永远建不起来（互相等死锁）。
+  publishNotReadyAddresses: true
+  ports:
+    - name: http
+      port: {{ .Values.elasticsearch.port }}
+      targetPort: http
+      protocol: TCP
+    - name: transport
+      port: {{ .Values.elasticsearch.transportPort }}
+      targetPort: transport
+      protocol: TCP
+  selector:
+    {{- include "es.selectorLabels" . | nindent 4 }}

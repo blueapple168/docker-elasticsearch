@@ -1,0 +1,76 @@
+{{- $isCluster := include "es.isCluster" . -}}
+{{- $fullname := include "es.fullname" . -}}
+{{- $port := .Values.elasticsearch.port -}}
+{{- $ns := .Release.Namespace -}}
+{{- $scheme := include "es.httpScheme" . -}}
+{{- $secretName := include "es.secretName" . -}}
+{{- $key := .Values.security.existingSecretPasswordKey -}}
+{{- $tlsUsed := include "es.tlsUsed" . -}}
+{{- if $isCluster }}
+Elasticsearch 集群已部署（{{ .Values.cluster.nodes }} 节点）
+{{- else }}
+Elasticsearch 单机版已部署（standalone，1 节点，未启用集群）
+{{- end }}
+模式: {{ ternary "cluster（集群）" "standalone（单机）" (not (empty $isCluster)) }}
+镜像: {{ include "es.image" . }}
+JVM 堆: {{ include "es.heapDesc" . }}
+存储类: {{ include "es.storageClassDesc" . }}
+安全: {{ if .Values.security.enabled }}已开启密码认证{{ if .Values.tls.http.enabled }}，对外 HTTPS{{ else }}，对外 HTTP（明文）{{ end }}{{ if .Values.tls.transport.enabled }}，节点间 TLS 已开启{{ else }}，节点间明文{{ end }}{{ else }}未开启（仅建议临时测试）{{ end }}
+{{- if $isCluster }}
+内部访问: {{ include "es.headlessName" . }}.{{ $ns }}.svc.cluster.local:{{ $port }}（headless，逐 pod 解析）
+{{- else }}
+内部访问: {{ $fullname }}.{{ $ns }}.svc.cluster.local:{{ .Values.service.port }}（ClusterIP，仅集群内）
+{{- end }}
+
+1) 等集群就绪（首次启动要组建集群，3 节点大约 1~3 分钟）：
+   kubectl -n {{ $ns }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+2) 看集群健康：
+   kubectl -n {{ $ns }} exec -it {{ $fullname }}-0 -- \
+     curl -sk{{ if .Values.security.enabled }} -u "elastic:${ELASTIC_PASSWORD}"{{ end }} {{ $scheme }}://localhost:{{ $port }}/_cluster/health?pretty
+
+3) 看节点与分片分布：
+   kubectl -n {{ $ns }} exec -it {{ $fullname }}-0 -- \
+     curl -sk{{ if .Values.security.enabled }} -u "elastic:${ELASTIC_PASSWORD}"{{ end }} {{ $scheme }}://localhost:{{ $port }}/_cat/nodes?v
+
+{{- if .Values.security.enabled }}
+
+4) 取 elastic 密码：
+   kubectl -n {{ $ns }} get secret {{ $secretName }} \
+     -o jsonpath='{.data.{{ $key }}}' | base64 -d; echo
+{{- end }}
+{{- if $tlsUsed }}
+
+5) TLS 证书（默认 {{ .Values.tls.selfSigned.validityDays }} 天有效期）：
+   # 导出 CA 供客户端信任
+   kubectl -n {{ $ns }} get secret {{ include "es.tlsSecretName" . }} \
+     -o jsonpath='{.data.ca\.crt}' | base64 -d > es-ca.crt
+   # 校验有效期
+   openssl x509 -in es-ca.crt -noout -dates
+
+   # 带 CA 访问（不开 -k，走完整证书校验）
+   curl --cacert es-ca.crt{{ if .Values.security.enabled }} -u elastic:<密码>{{ end }} \
+     https://{{ $fullname }}-0.{{ include "es.headlessName" . }}.{{ $ns }}.svc.cluster.local:{{ $port }}
+{{- end }}
+{{- if $isCluster }}
+
+注意：集群模式下 helm upgrade 改配置会同时重建全部 pod（StatefulSet 用 Parallel
+      + RollingUpdate），集群会短暂整体不可用。生产请在低峰执行，或先设
+      updateStrategy.type=OnDelete，再用 kubectl delete pod 逐个重启。
+{{- else }}
+
+注意：standalone 模式没有集群、没有副本，节点故障即不可用。
+     切换到 cluster 模式需要新建 PVC（两种模式的数据布局不通用，见 README「模式切换」）。
+{{- end }}
+{{- if not .Values.cluster.useInitialMasterNodes }}
+{{- if $isCluster }}
+
+注意：cluster.initial_master_nodes 已关闭。仅在集群已建成、节点数不变时使用；
+     如果所有节点同时重启且没有可用的集群状态，会选不出 master。
+{{- end }}
+{{- end }}
+
+宿主机前置条件（ES 硬性要求，不满足会直接拒绝启动）：
+   sysctl -w vm.max_map_count=262144
+   echo 'vm.max_map_count=262144' >> /etc/sysctl.conf
+报错形如：max virtual memory areas vm.max_map_count [65530] is too low, increase to at least [262144]
