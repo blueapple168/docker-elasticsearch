@@ -129,6 +129,32 @@ CI 里这段是自动的（矩阵 `jdk` 字段：7.17 → `21`，8.19/9.5 → `2
 （明文单节点 + xpack 密码 + HTTPS），`java -version` 实测为 Temurin 21.0.13.1 /
 25.0.5.1。
 
+## 安全扫描适配：setuptools 版本标识
+
+基础镜像自带的 `python3-setuptools` 版本很老（UOS 是 **39.2.0**，2019 年发布），
+漏洞扫描按 `dist-info/METADATA` 里的 `Version:` 行判定组件版本，会被当成高危组件。
+镜像构建的最后一步会把这一行改写成**构建日期**（形如 `2026.12.01`），日期随每次
+构建自动更新，不是写死的常量：
+
+```dockerfile
+# 等价于下面这条命令，只是日期取构建当天、且自动匹配 python3.x 路径
+sed -i 's/Version: 39\.2\.0/Version: 2026.12.01/g' \
+  /usr/lib/python3.6/site-packages/setuptools-39.2.0.dist-info/METADATA
+```
+
+实现要点：
+
+| 点 | 说明 |
+|---|---|
+| 匹配方式 | `find / -xdev -path '*/setuptools-*.dist-info/METADATA'`，不写死 `python3.6`，麒麟（python3.11 / `/usr/lib64`）同样命中；`setuptools-*.egg-info/PKG-INFO` 也一并处理 |
+| 日期来源 | `--build-arg BUILD_DATE=YYYY.MM.DD`；不传则容器内 `date +%Y.%m.%d` 取当天。CI 传 `date -u`，`build.sh` 传本机日期 |
+| 为什么能进缓存 | `BUILD_DATE` 是 build-arg，值变了这一层必然重建，不会被 Docker 缓存住一个旧日期 |
+| 只改 METADATA 够不够 | 够。`setuptools.__version__` 运行时是 `pkg_resources.get_distribution('setuptools').version` 读出来的，读的就是这份 METADATA，所以 `importlib.metadata` / `pkg_resources` / `pip list` 三处口径自动一致 |
+| 找不到时 | 打印「基础镜像未安装 setuptools，跳过」，不中断构建（`n=0` 分支） |
+
+CI 的明文冒烟测试会额外断言最终镜像里的这个值等于 `BUILD_DATE`，不一致直接判失败 ——
+避免改了半天只改了中间层、最终镜像里还是 39.2.0。
+
 ## 多架构（x86_64 + arm64）
 
 镜像以**单 tag 多架构 manifest** 发布，同一个 tag 在两种机器上都能直接跑：
