@@ -178,9 +178,11 @@ jobs:
   # 2. 构建：每个有新版本的系列单独跑（矩阵），互不影响
   # ===========================================================================
   build:
-    name: 构建 ${{ matrix.series }} ${{ matrix.to }}
+    name: 构建新版本
     needs: detect
-    if: needs.detect.outputs.changed == 'true' && inputs.dry_run != true
+    if: needs.detect.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.dry_run != true)
+    # gh run watch 会一直阻塞，给个上限防止异常情况挂满 6 小时
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
