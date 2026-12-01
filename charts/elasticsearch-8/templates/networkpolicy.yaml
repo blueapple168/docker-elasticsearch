@@ -15,7 +15,6 @@ spec:
     - Ingress
   ingress:
     {{- if $isCluster }}
-    # 集群模式：节点互访（HTTP 端口 + transport 端口）
     - from:
         - podSelector:
             matchLabels:
@@ -26,7 +25,6 @@ spec:
         - port: {{ .Values.elasticsearch.transportPort }}
           protocol: TCP
     {{- end }}
-    # 同命名空间内的客户端访问
     - from:
         - podSelector: {}
       ports:

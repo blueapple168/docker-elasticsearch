@@ -1,6 +1,3 @@
-{{/* ---------------------------------------------------------------------------
-  名称与标签
---------------------------------------------------------------------------- */}}
 {{- define "es.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -38,17 +35,11 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  部署模式
-  isCluster  → "true" / ""（空串，便于直接当布尔用）
-  architecture 只接受 cluster / standalone，schema 里已做枚举校验；
-  这里对未知值一律按 cluster 处理，避免拼错时静默降级成单机。
---------------------------------------------------------------------------- */}}
+{{/* 集群模式返回 "true"，单机返回空串，可直接当布尔用 */}}
 {{- define "es.isCluster" -}}
 {{- if eq (toString .Values.architecture) "standalone" -}}{{- else -}}true{{- end -}}
 {{- end -}}
 
-{{/* 实际副本数：集群模式 = cluster.nodes，单机模式 = 1 */}}
 {{- define "es.replicas" -}}
 {{- if include "es.isCluster" . -}}
 {{- int .Values.cluster.nodes -}}
@@ -57,7 +48,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* 对外访问地址（给 NOTES 用） */}}
 {{- define "es.serviceName" -}}
 {{- if include "es.isCluster" . -}}
 {{- include "es.headlessName" . -}}
@@ -66,9 +56,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  镜像地址：registry 为空时不留前导斜杠
---------------------------------------------------------------------------- */}}
 {{- define "es.image" -}}
 {{- if .Values.image.registry -}}
 {{- printf "%s/%s:%s" .Values.image.registry .Values.image.repository .Values.image.tag -}}
@@ -77,9 +64,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  ServiceAccount 名称
---------------------------------------------------------------------------- */}}
 {{- define "es.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "es.fullname" .) .Values.serviceAccount.name -}}
@@ -88,15 +72,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  K8s / JVM 数量字符串 → MiB 整数
-
-  三种单位语义必须区分，不能统一转小写：
-    Ki / Mi / Gi / Ti   1024 进制（K8s 的 limits.memory）
-    K  / M  / G  / T    1000 进制（K8s 也允许这么写，但语义是 1000）
-    k  / m  / g  / t    1024 进制（ES 的 jvm.options，-Xmx2g = 2048m）
-    纯数字               字节数
---------------------------------------------------------------------------- */}}
+{{/* Ki/Mi/Gi/Ti 与 k/m/g/t 是 1024 进制，K/M/G/T 是 1000 进制，纯数字为字节 */}}
 {{- define "es.toMiB" -}}
 {{- $q := . | toString | trim -}}
 {{- $n := regexFind "[0-9]+(\\.[0-9]+)?" $q | float64 -}}
@@ -125,18 +101,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $mib | floor | int -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  最终 JVM 堆大小（MiB 整数）
-
-  优先级：
-    1. jvm.heap 显式给值（如 2g / 2048m）→ 原样解析
-    2. 留空 → resources.limits.memory × heapRatio
-    3. limits.memory 也没设 → 返回空串（不渲染 heap.options，交给 ES 自身 ergonomics）
-
-  结果夹在 [512, maxHeap] 区间：
-    - 下限 512MiB：低于这个值 ES 连基本模块都加载不起来
-    - 上限 31744MiB：超过约 32GiB 后 compressed oops 失效，堆再大反而更慢
---------------------------------------------------------------------------- */}}
+{{/* 优先级：jvm.heap 显式值 > limits.memory × heapRatio；结果夹在 [512, 31744] MiB */}}
 {{- define "es.heapMiB" -}}
 {{- $raw := "" -}}
 {{- if .Values.jvm.heap -}}
@@ -156,7 +121,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* 给 NOTES 用：堆大小的来源说明 */}}
 {{- define "es.heapDesc" -}}
 {{- $h := include "es.heapMiB" . -}}
 {{- if not $h -}}
@@ -168,9 +132,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  密码 Secret 名称
---------------------------------------------------------------------------- */}}
 {{- define "es.secretName" -}}
 {{- if .Values.security.existingSecret -}}
 {{- .Values.security.existingSecret -}}
@@ -179,11 +140,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  密码取值：优先 security.password；
-  否则从已存在的 Secret 里读（helm upgrade 时保持密码不变）；
-  都没有则随机生成（helm template 本地渲染时也会走到这里）。
---------------------------------------------------------------------------- */}}
+{{/* upgrade 时复用已有 Secret 里的密码，避免每次 helm upgrade 都换口令 */}}
 {{- define "es.password" -}}
 {{- $key := .Values.security.existingSecretPasswordKey -}}
 {{- $pwd := .Values.security.password -}}
@@ -198,9 +155,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $pwd -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  TLS 证书 Secret 名称
---------------------------------------------------------------------------- */}}
 {{- define "es.tlsSecretName" -}}
 {{- if .Values.tls.existingSecret -}}
 {{- .Values.tls.existingSecret -}}
@@ -209,27 +163,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
-{{/* 是否由 chart 签发证书 */}}
 {{- define "es.tlsSelfSigned" -}}
 {{- if and (not .Values.tls.existingSecret) .Values.tls.selfSigned.enabled -}}true{{- end -}}
 {{- end -}}
 
-{{/* TLS 是否被用到（任一通道开启） */}}
 {{- define "es.tlsUsed" -}}
 {{- if or .Values.tls.transport.enabled .Values.tls.http.enabled -}}true{{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  节点证书的 DNS SAN 列表（逗号分隔）
-
-  覆盖三类名字：
-    1. 每个 pod 的 FQDN / 短 FQDN / 短名 / pod 名
-    2. Service 名（standalone 模式应用走 Service 访问，主机名校验要对得上）
-    3. 用户追加的额外域名
-
-  为什么要覆盖全部 pod：所有节点共用同一张证书，靠 SAN 覆盖所有身份，
-  比「每节点一张证书 + 每节点一个 Secret」简单得多，滚动扩容时也不用补签。
---------------------------------------------------------------------------- */}}
+{{/* 单张证书靠 SAN 覆盖全部 pod 身份，扩容时不需要补签 */}}
 {{- define "es.tlsDnsNames" -}}
 {{- $sts := include "es.fullname" . -}}
 {{- $hl := include "es.headlessName" . -}}
@@ -255,7 +197,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- join "," (uniq $dns) -}}
 {{- end -}}
 
-{{/* 节点证书的 IP SAN 列表（逗号分隔） */}}
 {{- define "es.tlsIpAddresses" -}}
 {{- $ips := list "127.0.0.1" -}}
 {{- range $ip := .Values.tls.selfSigned.extraIpAddresses -}}
@@ -264,19 +205,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- join "," (uniq $ips) -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  TLS 证书内容
-
-  返回 YAML（含 caCrt / caKey / nodeCrt / nodeKey 四个 base64 值），
-  调用方用 `include ... | fromYaml` 取。
-
-  复用逻辑：Secret 已存在且含 ca.crt / node.crt 时原样沿用，
-  这样 helm upgrade 不会换证书 —— 换证书意味着集群内所有节点互相不信任，
-  会直接分裂。要轮换证书请显式删掉 Secret 再 upgrade。
-
-  注意：genCA / genSignedCert 每次调用都产生新的随机证书，
-  所以本 helper 只能在一个模板文件里调用一次，多个文件各调一次会得到不同证书。
---------------------------------------------------------------------------- */}}
+{{/* 复用已存在的 Secret，避免 upgrade 换证书导致节点互不信任；本 helper 每个 release 只能求值一次 */}}
 {{- define "es.tlsBundle" -}}
 {{- $name := include "es.tlsSecretName" . -}}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $name -}}
@@ -288,8 +217,7 @@ nodeKey: {{ index $existing.data "node.key" }}
 {{- else -}}
 {{- $days := int .Values.tls.selfSigned.validityDays -}}
 {{- $ca := genCA (toString .Values.tls.selfSigned.caCommonName) $days -}}
-{{- /* splitList 返回 []string，而 genSignedCert 要 []interface{}，
-       必须用 list + append 重新构造，否则报 wrong type for value */ -}}
+{{- /* splitList 返回 []string，genSignedCert 要 []interface{}，必须重建 */ -}}
 {{- $dns := list -}}
 {{- range $n := splitList "," (include "es.tlsDnsNames" .) -}}
 {{- $dns = append $dns $n -}}
@@ -306,19 +234,7 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  StorageClass 自动探测
-
-  取值优先级：
-    1) persistence.storageClass 显式指定（"-" 表示 storageClassName: ""，即不指定）
-    2) 集群里带 is-default-class=true 注解的 StorageClass
-    3) 按 persistence.autoDetect.prefer 里的子串顺序，匹配第一个 StorageClass 名
-    4) 名称排序后的第一个 StorageClass
-    5) 都没有 → 空字符串（回落到集群默认行为）
-
-  注意：helm template / --dry-run（无集群连接）时 lookup 返回空，
-  此时只能走 1) 或回落到空字符串，属预期行为。
---------------------------------------------------------------------------- */}}
+{{/* 优先级：显式值 > is-default-class 注解 > prefer 子串匹配 > 名称排序首个 */}}
 {{- define "es.storageClass" -}}
 {{- $explicit := .Values.persistence.storageClass | default "" -}}
 {{- if $explicit -}}
@@ -360,7 +276,6 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- end -}}
 {{- end -}}
 
-{{/* 给 NOTES 用：返回「实际选中的 SC + 来源说明」 */}}
 {{- define "es.storageClassDesc" -}}
 {{- $explicit := .Values.persistence.storageClass | default "" -}}
 {{- $sc := include "es.storageClass" . -}}
@@ -375,13 +290,7 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  镜像拉取凭证
-
-  values.image.pullSecrets 显式给了就用；
-  否则从 release 使用的 ServiceAccount 上继承（平台一般把 harbor 凭证挂在
-  命名空间的 default SA 上，直接读出来复制到 Pod spec 与清理 Hook 的 SA 上）。
---------------------------------------------------------------------------- */}}
+{{/* pullSecrets 留空时从 release 的 ServiceAccount 继承 */}}
 {{- define "es.pullSecrets" -}}
 {{- if .Values.image.pullSecrets -}}
 {{- toYaml .Values.image.pullSecrets -}}
@@ -393,12 +302,7 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  集群发现地址
-
-  seed_hosts 必须是 FQDN：本集群 ndots=5 且上游是外部 resolver，
-  短名会间歇 NXDOMAIN，表现为节点时好时坏地加入不了集群。
---------------------------------------------------------------------------- */}}
+{{/* 必须用 FQDN：集群 ndots=5，短名会间歇 NXDOMAIN，表现为节点时好时坏地加不进集群 */}}
 {{- define "es.seedHosts" -}}
 {{- $sts := include "es.fullname" . -}}
 {{- $hl := include "es.headlessName" . -}}
@@ -411,7 +315,7 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- join "," $hosts -}}
 {{- end -}}
 
-{{/* cluster.initial_master_nodes：填 node.name，即 pod 名（ES 默认 node.name = hostname） */}}
+{{/* 填 node.name，即 pod 名（ES 默认 node.name = hostname） */}}
 {{- define "es.initialMasterNodes" -}}
 {{- $sts := include "es.fullname" . -}}
 {{- $nodes := int (include "es.replicas" .) -}}
@@ -422,20 +326,11 @@ nodeKey: {{ $cert.Key | b64enc }}
 {{- join "," $m -}}
 {{- end -}}
 
-{{/* 探针用的协议：开了 HTTP TLS 就是 https */}}
 {{- define "es.httpScheme" -}}
 {{- if .Values.tls.http.enabled -}}https{{- else -}}http{{- end -}}
 {{- end -}}
 
-{{/* ---------------------------------------------------------------------------
-  探针命令
-
-  - 用 curl 而不是 tcpSocket：能验证 HTTP 层 + 认证是否通过
-  - -k 忽略证书校验：HTTP TLS 用的是自签 CA，探针只关心服务是否应答
-  - 认证只在 security 开启时加，口令从容器环境变量取（来自 Secret）
-  - 只认 200：red 状态的 ES 也返回 200，所以这校验的是「服务在」而不是
-    「集群健康」—— 后者会让首次组建集群时所有 pod 互相等 Ready 而死锁
---------------------------------------------------------------------------- */}}
+{{/* 只认 200：red 状态也返回 200，校验的是「服务在且认证通」，避免组建集群时互相等 Ready 死锁 */}}
 {{- define "es.probeCommand" -}}
 code=$(curl -s -k -o /dev/null -w '%{http_code}' {{ if .Values.security.enabled }}-u "elastic:${ELASTIC_PASSWORD}" {{ end }}{{ include "es.httpScheme" . }}://127.0.0.1:{{ .Values.elasticsearch.port }}/_cluster/health); [ "$code" = "200" ]
 {{- end -}}

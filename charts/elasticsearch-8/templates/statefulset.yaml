@@ -1,7 +1,6 @@
 {{- $fullname := include "es.fullname" . -}}
 {{- $headless := include "es.headlessName" . -}}
 {{- $mount := .Values.persistence.mountPath -}}
-{{- /* "true" 表示集群模式，"" 表示单机模式 */ -}}
 {{- $isCluster := include "es.isCluster" . -}}
 {{- $storageClass := include "es.storageClass" . -}}
 {{- $heap := include "es.heapMiB" . -}}
@@ -19,16 +18,7 @@ metadata:
 spec:
   replicas: {{ include "es.replicas" . }}
   serviceName: {{ $headless }}
-  {{- /*
-    必须 Parallel。原因不是性能，是死锁：
-    cluster.initial_master_nodes 列了全部节点，ES 要达到 quorum（n/2+1）
-    才会选出 master。OrderedReady 下 0 号 pod 单独启动永远凑不齐 quorum，
-    永远不 Ready，后续 pod 也就永远不会被创建 —— 集群永远建不起来。
-
-    代价：RollingUpdate 会同时重建全部 pod（Parallel 下 controller 不等
-    前一个 Ready）。改 JVM 或配置触发滚动时，集群会短暂整体不可用，
-    生产建议低峰执行，或改用 updateStrategy.type=OnDelete 逐个删 pod。
-  */}}
+  # 必须 Parallel：initial_master_nodes 列了全部节点，OrderedReady 下 0 号 pod 凑不齐 quorum 会永久死锁
   podManagementPolicy: Parallel
   selector:
     matchLabels:
@@ -43,12 +33,9 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        {{- /* JVM 配置改了要触发滚动，否则 ConfigMap 更新后 ES 不会重读 */}}
         {{- if $heap }}
         checksum/jvm: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- end }}
-        {{- /* 证书参数变了也触发滚动；刻意不 hash 证书内容本身，
-               否则每次 genCA 随机生成都会让整个集群无谓重启 */}}
         {{- if $tlsUsed }}
         checksum/tls-config: {{ printf "%v-%v-%v-%v" .Values.tls.transport.enabled .Values.tls.http.enabled .Values.tls.selfSigned.validityDays (include "es.tlsSecretName" .) | sha256sum }}
         {{- end }}
@@ -64,8 +51,6 @@ spec:
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      # 关掉 service links：ES 的 entrypoint 会 grep 全部环境变量做 -E 解析，
-      # 少注入几十个 KUBERNETES_* 变量，启动更快也更好排查
       enableServiceLinks: false
       {{- if .Values.affinity }}
       affinity:
@@ -108,8 +93,7 @@ spec:
         - name: certs
           secret:
             secretName: {{ include "es.tlsSecretName" . }}
-            # 0440 + fsGroup：属主 root、属组 fsGroup(1000)，ES 以 1000 身份读私钥，
-            # 其他用户无权限。给 0644 会让私钥对容器内任何进程可读。
+            # 0440 + fsGroup：私钥仅属组可读
             defaultMode: 0440
         {{- end }}
         {{- if not .Values.persistence.enabled }}
@@ -127,23 +111,6 @@ spec:
             - name: transport
               containerPort: {{ .Values.elasticsearch.transportPort }}
               protocol: TCP
-          {{- /*
-            配置传递方式说明（刻意不在 args/env 里写注释，它们会被原样渲染进
-            pod spec，kubectl describe 和平台 UI 里很吵）：
-
-            1. 所有 Elasticsearch 配置都用「点号环境变量」传。官方 entrypoint
-               会 grep 形如 `xxx.yyy.zzz` 的变量名，转成 -Ekey=value 交给 ES，
-               优先级高于 elasticsearch.yml。
-            2. 为什么不整份挂载 elasticsearch.yml：镜像的 es-xpack-setup.sh
-               需要在启动时改写该文件的安全配置块，只读挂载会让它写失败。
-            3. XPACK_SECURITY_ENABLED / ES_*_SSL_* 由 es-xpack-setup.sh 消费，
-               不在上面的点号机制里（它们是脚本自己的约定）。
-            4. 8.x/9.x 的 autoconfiguration 开关：security 开着但两个 TLS 通道
-               都关时必须显式关掉，否则 ES 首次启动会自签一套证书写进 data 目录，
-               每次重建数据卷就换一次证书。TLS 开启时这一行由 es-xpack-setup.sh
-               自动写入，这里不能再写一遍 —— elasticsearch.yml 里同一个 key
-               出现两次会直接报 duplicate key 启动失败。
-          */}}
           env:
             - name: POD_NAME
               valueFrom:
@@ -193,6 +160,7 @@ spec:
               value: "false"
             {{- end }}
             {{- if and .Values.security.enabled (not .Values.tls.transport.enabled) (not .Values.tls.http.enabled) }}
+            # 必须显式关掉，否则 ES 首次启动会自签证书写进数据卷；TLS 开启时由 es-xpack-setup.sh 写入，重复写会 duplicate key
             - name: xpack.security.autoconfiguration.enabled
               value: "false"
             {{- end }}
@@ -235,13 +203,6 @@ spec:
               mountPath: {{ $certDir }}
               readOnly: true
             {{- end }}
-          {{- /*
-            探针统一打 _cluster/health：镜像基础层装了 curl，能带上 elastic 口令，
-            比 tcpSocket 更能反映「进程活着但认证不通」这类状态。
-            只认 200 —— red 状态 ES 也返回 200，所以这里实际校验的是
-            「HTTP 服务在、认证通过」，而不是「集群健康」，避免首次组建集群时
-            所有 pod 互相等 Ready 死锁。
-          */}}
           startupProbe:
             exec:
               command:

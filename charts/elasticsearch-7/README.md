@@ -139,8 +139,8 @@ kubectl -n elastic exec -it es-elasticsearch-7-0 -- \
 | `cluster.nodes` | `3` | 节点数，集群模式最少 3 |
 | `cluster.useInitialMasterNodes` | `true` | 是否写 `cluster.initial_master_nodes` |
 | `cluster.roles` | `[]` | `node.roles`，留空 = 全部角色 |
-| `image.registry` | `ghcr.io` | 镜像仓库 |
-| `image.repository` | `blueapple168/elasticsearch` | 镜像名 |
+| `image.registry` | `mcr.dev.mop.cnpc:8443` | 镜像仓库 |
+| `image.repository` | `library/elasticsearch` | 镜像名 |
 | `image.tag` | `7.17.29-uos` | `-uos` / `-kylin` |
 
 ### JVM
