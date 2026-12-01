@@ -1,0 +1,431 @@
+# ============================================================================
+# Elasticsearch 7.17.29 —— values 表单描述文件（ALM / Tectonic descriptor）
+#
+# 平台读取本文件来渲染安装/配置表单：
+#   urn:alm:descriptor:com.tectonic.ui:fieldGroup:<组名>   字段归入哪个区块
+#   urn:alm:descriptor:com.tectonic.ui:<控件>              控件类型
+#   urn:alm:descriptor:com.tectonic.default:<值>           表单默认值
+#   urn:alm:descriptor:com.tectonic.ui:fieldDependency:<path>:<value>
+#                                                          条件显示（依赖字段取该值时才出现）
+#   urn:alm:descriptor:label:en / label:zh                 中英文标签
+#   urn:alm:descriptor:description:en / description:zh     中英文说明
+#
+# 控件类型：text / password / booleanSwitch / textarray / select /
+#           resourceRequirements / imagePullPolicy / number
+#
+# 注意 select 的写法：一个选项一条描述符，不能逗号拼在一行
+#   - 'urn:alm:descriptor:com.tectonic.ui:select:cluster'
+#   - 'urn:alm:descriptor:com.tectonic.ui:select:standalone'
+# 写成 select:cluster,standalone 会被平台当作唯一选项 "cluster,standalone"，
+# 表单退化成文本框、placeholder 显示整串，选出来的值也是整串。
+#
+# 校验规则不在这里，而在同目录的 values.schema.json —— helm lint / install /
+# upgrade 会用它对 values 做强制校验；表单提交前也调它做预校验。
+# 本文件只负责「怎么显示」，values.schema.json 负责「合不合法」。
+# ============================================================================
+descriptors:
+  # ------------------------------ 基础配置 ------------------------------
+  - path: architecture
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:cluster'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:standalone'
+      - 'urn:alm:descriptor:com.tectonic.default:cluster'
+      - 'urn:alm:descriptor:label:en:Architecture'
+      - 'urn:alm:descriptor:label:zh:部署模式'
+      - 'urn:alm:descriptor:description:en:cluster = multi-node cluster (auto formed); standalone = single instance'
+      - 'urn:alm:descriptor:description:zh:cluster = 集群模式，按节点数自动组建集群（至少 3 节点）；standalone = 单机模式，1 个实例、不组建集群，并额外创建一个对外 Service 供应用直连'
+
+  - path: fullnameOverride
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:Cluster Name'
+      - 'urn:alm:descriptor:label:zh:集群名称'
+      - 'urn:alm:descriptor:description:en:Override the resource name prefix; leave empty to use <release>-<chart>'
+      - 'urn:alm:descriptor:description:zh:资源名前缀（StatefulSet / Service / PVC 均以此开头）。留空则用 <release>-elasticsearch-7；同一命名空间部署多套集群时必须填写且不能重复'
+
+  - path: image.registry
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:ghcr.io'
+      - 'urn:alm:descriptor:label:en:Registry Address'
+      - 'urn:alm:descriptor:label:zh:镜像仓库地址'
+      - 'urn:alm:descriptor:description:en:Image registry address, leave empty to use repository directly'
+      - 'urn:alm:descriptor:description:zh:镜像仓库地址，留空则直接用镜像名拉取'
+
+  - path: image.repository
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:blueapple168/elasticsearch'
+      - 'urn:alm:descriptor:label:en:Image Repository'
+      - 'urn:alm:descriptor:label:zh:镜像名称'
+      - 'urn:alm:descriptor:description:en:Image repository, e.g. library/elasticsearch'
+      - 'urn:alm:descriptor:description:zh:镜像名称，例如 library/elasticsearch'
+
+  - path: image.tag
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:7.17.29-uos'
+      - 'urn:alm:descriptor:label:en:Image Tag'
+      - 'urn:alm:descriptor:label:zh:镜像版本'
+      - 'urn:alm:descriptor:description:en:Image tag; -uos for UOS Server 20, -kylin for Kylin V11'
+      - 'urn:alm:descriptor:description:zh:镜像版本。-uos 后缀为统信 UOS Server 20 基础镜像，-kylin 后缀为银河麒麟 V11 基础镜像；同一 tag 同时支持 x86_64 与 arm64'
+
+  - path: image.pullPolicy
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:basicConfiguration'
+      - 'urn:alm:descriptor:com.tectonic.ui:imagePullPolicy'
+      - 'urn:alm:descriptor:com.tectonic.default:IfNotPresent'
+      - 'urn:alm:descriptor:label:en:Pull Policy'
+      - 'urn:alm:descriptor:label:zh:拉取策略'
+
+  # ------------------------------ 集群 ------------------------------
+  - path: cluster.nodes
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:clusterSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:3'
+      - 'urn:alm:descriptor:label:en:Node Count'
+      - 'urn:alm:descriptor:label:zh:节点数量'
+      - 'urn:alm:descriptor:description:en:Number of Elasticsearch nodes; minimum 3 (master election needs a majority)'
+      - 'urn:alm:descriptor:description:zh:节点数量，至少 3 个（master 选举需要多数派）。生产推荐 3 或 5；每个节点会创建 1 个 PVC'
+
+  - path: cluster.useInitialMasterNodes
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:clusterSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:true'
+      - 'urn:alm:descriptor:label:en:Use initial_master_nodes'
+      - 'urn:alm:descriptor:label:zh:启用引导节点列表'
+      - 'urn:alm:descriptor:description:en:Write cluster.initial_master_nodes; only needed for the first bootstrap'
+      - 'urn:alm:descriptor:description:zh:是否写入 cluster.initial_master_nodes。首次组建集群必需；集群建成后可关闭再 upgrade，避免节点数变化时误用旧的引导列表'
+
+  - path: cluster.roles
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:clusterSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:textarray'
+      - 'urn:alm:descriptor:com.tectonic.default:[]'
+      - 'urn:alm:descriptor:label:en:Node Roles'
+      - 'urn:alm:descriptor:label:zh:节点角色'
+      - 'urn:alm:descriptor:description:en:node.roles; leave empty for all roles'
+      - 'urn:alm:descriptor:description:zh:node.roles，留空表示全部角色。生产上建议收敛，例如 master,data,ingest（去掉 ml / transform 可省内存）'
+
+  # ------------------------------ 安全 ------------------------------
+  - path: security.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:securitySettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:true'
+      - 'urn:alm:descriptor:label:en:Enable X-Pack Security'
+      - 'urn:alm:descriptor:label:zh:启用安全认证'
+      - 'urn:alm:descriptor:description:en:Enable xpack.security; keep it on for any non-test deployment'
+      - 'urn:alm:descriptor:description:zh:是否开启 xpack.security。开启后所有请求都要带用户名密码；关掉只建议临时测试，生产环境会被任何同网段进程直连'
+
+  - path: security.password
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:securitySettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:password'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:Elastic Password'
+      - 'urn:alm:descriptor:label:zh:elastic 用户密码'
+      - 'urn:alm:descriptor:description:en:Password for the elastic superuser; leave empty to auto-generate'
+      - 'urn:alm:descriptor:description:zh:elastic 超级用户密码，至少 6 个字符。留空则自动生成 24 位随机密码，可通过 kubectl get secret 取回。注意：密码只在集群首次初始化时生效，集群建好后再改这里不会修改已有用户口令'
+
+  - path: security.existingSecret
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:securitySettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:Existing Secret Name'
+      - 'urn:alm:descriptor:label:zh:已有密码 Secret'
+      - 'urn:alm:descriptor:description:en:Reference an existing Secret instead of creating one'
+      - 'urn:alm:descriptor:description:zh:引用一个【已存在】的 Secret 名称（不是密码本身）。填写后不再创建 Secret，也不读上面的密码字段；Secret 里的 key 默认为 elastic-password'
+
+  - path: security.existingSecretPasswordKey
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:securitySettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:elastic-password'
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldDependency:security.existingSecret:'
+      - 'urn:alm:descriptor:label:en:Password Key in Secret'
+      - 'urn:alm:descriptor:label:zh:密码在 Secret 中的 key'
+
+  # ------------------------------ TLS ------------------------------
+  - path: tls.transport.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:Transport TLS'
+      - 'urn:alm:descriptor:label:zh:节点间 TLS'
+      - 'urn:alm:descriptor:description:en:Encrypt node-to-node traffic on port 9300'
+      - 'urn:alm:descriptor:description:zh:是否加密节点间通信（9300 端口）。生产环境建议开启，否则同网段任何进程都能伪造节点加入集群'
+
+  - path: tls.transport.verificationMode
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:certificate'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:full'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:none'
+      - 'urn:alm:descriptor:com.tectonic.default:certificate'
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldDependency:tls.transport.enabled:true'
+      - 'urn:alm:descriptor:label:en:Verification Mode'
+      - 'urn:alm:descriptor:label:zh:对端校验模式'
+      - 'urn:alm:descriptor:description:en:certificate = verify chain only; full = also verify hostname; none = skip'
+      - 'urn:alm:descriptor:description:zh:certificate = 只校验证书链（自签单 CA 场景够用）；full = 同时校验主机名（证书 SAN 不含 pod 名时会失败）；none = 不校验（仅调试）'
+
+  - path: tls.http.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:HTTPS'
+      - 'urn:alm:descriptor:label:zh:对外 HTTPS'
+      - 'urn:alm:descriptor:description:en:Serve the REST API over HTTPS'
+      - 'urn:alm:descriptor:description:zh:是否让 REST API 走 HTTPS。开启后客户端必须用 https:// 访问，curl 需带 --cacert 或 -k'
+
+  - path: tls.selfSigned.validityDays
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:36500'
+      - 'urn:alm:descriptor:label:en:Certificate Validity (days)'
+      - 'urn:alm:descriptor:label:zh:证书有效期（天）'
+      - 'urn:alm:descriptor:description:en:Self-signed certificate validity in days; 36500 = 100 years'
+      - 'urn:alm:descriptor:description:zh:chart 自签证书的有效期（天），默认 36500 即 100 年。集群内部自签证书不需要频繁轮换，避免换证书导致节点互不信任而分裂'
+
+  - path: tls.selfSigned.caCommonName
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:elasticsearch-ca'
+      - 'urn:alm:descriptor:label:en:CA Common Name'
+      - 'urn:alm:descriptor:label:zh:CA 通用名'
+
+  - path: tls.selfSigned.nodeCommonName
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:elasticsearch-node'
+      - 'urn:alm:descriptor:label:en:Node Certificate Common Name'
+      - 'urn:alm:descriptor:label:zh:节点证书通用名'
+
+  - path: tls.selfSigned.extraDnsNames
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:textarray'
+      - 'urn:alm:descriptor:com.tectonic.default:[]'
+      - 'urn:alm:descriptor:label:en:Extra DNS SAN'
+      - 'urn:alm:descriptor:label:zh:额外 DNS 名'
+      - 'urn:alm:descriptor:description:en:Additional DNS names added to the node certificate SAN'
+      - 'urn:alm:descriptor:description:zh:追加到节点证书 SAN 的额外域名，例如对外访问域名 es.example.com。pod 名、Service 名已自动包含，无需重复填写'
+
+  - path: tls.selfSigned.extraIpAddresses
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:textarray'
+      - 'urn:alm:descriptor:com.tectonic.default:[]'
+      - 'urn:alm:descriptor:label:en:Extra IP SAN'
+      - 'urn:alm:descriptor:label:zh:额外 IP 地址'
+      - 'urn:alm:descriptor:description:en:Additional IP addresses added to the node certificate SAN'
+      - 'urn:alm:descriptor:description:zh:追加到节点证书 SAN 的额外 IP，例如固定的 ClusterIP 或负载均衡 VIP'
+
+  - path: tls.existingSecret
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:tlsSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:Existing TLS Secret'
+      - 'urn:alm:descriptor:label:zh:已有证书 Secret'
+      - 'urn:alm:descriptor:description:en:Use an existing Secret with ca.crt / node.crt / node.key instead of self-signing'
+      - 'urn:alm:descriptor:description:zh:使用已有证书 Secret（需含 ca.crt / node.crt / node.key 三个 key），填写后不再自签。适用于接入企业 CA 的场景'
+
+  # ------------------------------ JVM ------------------------------
+  - path: jvm.heap
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:jvmSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:Heap Size (explicit)'
+      - 'urn:alm:descriptor:label:zh:JVM 堆大小（显式）'
+      - 'urn:alm:descriptor:description:en:Explicit heap size like 2g; leave empty to derive from limits.memory x heapRatio'
+      - 'urn:alm:descriptor:description:zh:显式指定堆大小（如 2g / 2048m）。留空则按「容器内存上限 × 比例」自动推算，这是推荐做法；只有在需要脱离内存上限单独调堆时才填'
+
+  - path: jvm.heapRatio
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:jvmSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:0.5'
+      - 'urn:alm:descriptor:label:en:Heap Ratio'
+      - 'urn:alm:descriptor:label:zh:堆占内存上限比例'
+      - 'urn:alm:descriptor:description:en:heap = limits.memory x ratio; 0.5 is the Elastic recommendation'
+      - 'urn:alm:descriptor:description:zh:堆大小 = 容器内存上限 × 该比例，默认 0.5。ES 除堆之外还要用 off-heap（Lucene mmap 索引文件、Netty direct buffer、线程栈），比例给到 1.0 会被 cgroup OOMKilled（退出码 137）'
+
+  - path: jvm.maxHeap
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:jvmSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:31744m'
+      - 'urn:alm:descriptor:label:en:Max Heap Cap'
+      - 'urn:alm:descriptor:label:zh:堆上限'
+      - 'urn:alm:descriptor:description:en:Heap cap; above ~32GiB the JVM loses compressed oops'
+      - 'urn:alm:descriptor:description:zh:堆上限，超过即截断。默认 31744m（31GiB）：超过约 32GiB 后 JVM 的 compressed oops 失效，对象指针从 4 字节变 8 字节，堆再大反而更慢'
+
+  # ------------------------------ Elasticsearch 行为 ------------------------------
+  - path: elasticsearch.mlEnabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:esSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:Enable ML'
+      - 'urn:alm:descriptor:label:zh:启用机器学习'
+      - 'urn:alm:descriptor:description:en:xpack.ml.enabled; off by default to save memory'
+      - 'urn:alm:descriptor:description:zh:是否启用 xpack.ml。信创环境一般不用机器学习，默认关闭可省下可观内存；需要异常检测 / 预测功能时再打开'
+
+  - path: elasticsearch.geoipDownloader
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:esSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:GeoIP Online Update'
+      - 'urn:alm:descriptor:label:zh:GeoIP 在线更新'
+      - 'urn:alm:descriptor:description:en:Allow downloading GeoIP databases; must be off in air-gapped networks'
+      - 'urn:alm:descriptor:description:zh:是否允许在线更新 GeoIP 数据库。内网无外网时必须关闭，否则每 30 分钟刷一次 SocketTimeoutException 堆栈；镜像已内置 GeoLite2 库，关闭后 geoip processor 仍可正常使用'
+
+  - path: elasticsearch.port
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:esSettings'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:9200'
+      - 'urn:alm:descriptor:label:en:HTTP Port'
+      - 'urn:alm:descriptor:label:zh:HTTP 端口'
+
+  # ------------------------------ 存储 ------------------------------
+  - path: persistence.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:storage'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:true'
+      - 'urn:alm:descriptor:label:en:Persistent Storage'
+      - 'urn:alm:descriptor:label:zh:持久化存储'
+      - 'urn:alm:descriptor:description:en:Use PVC for data; disabling uses emptyDir (test only, data lost on restart)'
+      - 'urn:alm:descriptor:description:zh:是否用 PVC 持久化数据。关闭后改用 emptyDir，Pod 重建即丢数据，仅用于测试'
+
+  - path: persistence.size
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:storage'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:30Gi'
+      - 'urn:alm:descriptor:label:en:Volume Size per Node'
+      - 'urn:alm:descriptor:label:zh:单节点存储容量'
+      - 'urn:alm:descriptor:description:en:Size of each node PVC'
+      - 'urn:alm:descriptor:description:zh:每个节点申请的 PVC 容量。ES 数据膨胀比约 1.1~1.3，按原始日志量预留，并给副本留出空间（1 副本 = 双倍）'
+
+  - path: persistence.storageClass
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:storage'
+      - 'urn:alm:descriptor:com.tectonic.ui:text'
+      - 'urn:alm:descriptor:com.tectonic.default:'
+      - 'urn:alm:descriptor:label:en:StorageClass'
+      - 'urn:alm:descriptor:label:zh:存储类'
+      - 'urn:alm:descriptor:description:en:Leave empty for auto-detection; "-" means explicitly empty storageClassName'
+      - 'urn:alm:descriptor:description:zh:留空则自动探测（优先集群默认 StorageClass，其次按 nfs / local-path / csi 等名称匹配）；填 "-" 表示显式使用 storageClassName: ""'
+
+  # ------------------------------ 资源 ------------------------------
+  - path: resources
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:resources'
+      - 'urn:alm:descriptor:com.tectonic.ui:resourceRequirements'
+      - 'urn:alm:descriptor:label:en:Resource Requirements'
+      - 'urn:alm:descriptor:label:zh:资源配置'
+      - 'urn:alm:descriptor:description:en:JVM heap is derived from limits.memory; keep requests.memory equal to limits.memory'
+      - 'urn:alm:descriptor:description:zh:JVM 堆由 limits.memory 推算，改这里会同时改变堆大小。requests.memory 建议与 limits.memory 相等 —— 堆是固定大小的，预留不足会被调度到内存紧张的节点，一启动就 OOM'
+
+  # ------------------------------ 调度 ------------------------------
+  - path: podAntiAffinity.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:scheduling'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:true'
+      - 'urn:alm:descriptor:label:en:Pod Anti-Affinity'
+      - 'urn:alm:descriptor:label:zh:Pod 反亲和'
+      - 'urn:alm:descriptor:description:en:Spread nodes across hosts to survive single-host failure'
+      - 'urn:alm:descriptor:description:zh:尽量把各节点分散到不同宿主机，避免一台物理机挂掉同时丢失多个 ES 节点'
+
+  - path: podAntiAffinity.type
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:scheduling'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:soft'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:hard'
+      - 'urn:alm:descriptor:com.tectonic.default:soft'
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldDependency:podAntiAffinity.enabled:true'
+      - 'urn:alm:descriptor:label:en:Anti-Affinity Type'
+      - 'urn:alm:descriptor:label:zh:反亲和强度'
+      - 'urn:alm:descriptor:description:en:soft = best effort; hard = strictly one node per host'
+      - 'urn:alm:descriptor:description:zh:soft = 尽量分散（宿主机不够时仍可调度）；hard = 强制每个宿主机最多一个节点（宿主机数不足时部分 Pod 会永久 Pending）'
+
+  # ------------------------------ 高级 ------------------------------
+  - path: updateStrategy.type
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:RollingUpdate'
+      - 'urn:alm:descriptor:com.tectonic.ui:select:OnDelete'
+      - 'urn:alm:descriptor:com.tectonic.default:RollingUpdate'
+      - 'urn:alm:descriptor:label:en:Update Strategy'
+      - 'urn:alm:descriptor:label:zh:更新策略'
+      - 'urn:alm:descriptor:description:en:OnDelete requires manual pod deletion, safer for production clusters'
+      - 'urn:alm:descriptor:description:zh:RollingUpdate = helm upgrade 自动重建 Pod；OnDelete = 需手工 kubectl delete pod 才更新。集群模式下 StatefulSet 用 Parallel 管理策略，RollingUpdate 会同时重建全部节点，生产建议用 OnDelete 逐个重启'
+
+  - path: podDisruptionBudget.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:PodDisruptionBudget'
+      - 'urn:alm:descriptor:label:zh:中断预算'
+      - 'urn:alm:descriptor:description:en:Limit voluntary disruptions; only rendered in cluster mode'
+      - 'urn:alm:descriptor:description:zh:限制节点维护时的自愿驱逐。集群模式有效；单机模式只有 1 个 Pod，开启会永久阻塞节点驱逐，故自动跳过'
+
+  - path: podDisruptionBudget.minAvailable
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:2'
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldDependency:podDisruptionBudget.enabled:true'
+      - 'urn:alm:descriptor:label:en:Min Available'
+      - 'urn:alm:descriptor:label:zh:最小可用副本'
+
+  - path: networkPolicy.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:false'
+      - 'urn:alm:descriptor:label:en:NetworkPolicy'
+      - 'urn:alm:descriptor:label:zh:网络策略'
+      - 'urn:alm:descriptor:description:en:Allow traffic only from same release pods and same namespace'
+      - 'urn:alm:descriptor:description:zh:只放行同 release 的 Pod 互访与同命名空间的客户端访问。注意：开启后跨命名空间访问会被拦截，需要额外放行规则'
+
+  - path: cleanup.enabled
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:booleanSwitch'
+      - 'urn:alm:descriptor:com.tectonic.default:true'
+      - 'urn:alm:descriptor:label:en:Cleanup on Uninstall'
+      - 'urn:alm:descriptor:label:zh:卸载时自动清理'
+      - 'urn:alm:descriptor:description:en:Delete PVC and TLS secret after helm uninstall'
+      - 'urn:alm:descriptor:description:zh:helm uninstall 后自动删除 PVC、密码 Secret、TLS 证书 Secret 与 Hook RBAC。关闭后需手工清理 PVC，否则重装会复用脏数据'
+
+  - path: terminationGracePeriodSeconds
+    x-descriptors:
+      - 'urn:alm:descriptor:com.tectonic.ui:fieldGroup:advanced'
+      - 'urn:alm:descriptor:com.tectonic.ui:number'
+      - 'urn:alm:descriptor:com.tectonic.default:120'
+      - 'urn:alm:descriptor:label:en:Termination Grace Period'
+      - 'urn:alm:descriptor:label:zh:优雅终止时间（秒）'
+      - 'urn:alm:descriptor:description:en:Time allowed for shard relocation and flush on shutdown'
+      - 'urn:alm:descriptor:description:zh:停机时留给刷盘与分片迁移的时间。给太短会导致分片重分配风暴'

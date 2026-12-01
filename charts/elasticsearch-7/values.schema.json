@@ -1,0 +1,348 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.internal/charts/elasticsearch-7/values.schema.json",
+  "title": "Elasticsearch 7.17.29 Helm Chart Values",
+  "description": "elasticsearch-7 chart 的 values 校验规则。helm lint / install / upgrade 会依据本文件校验 values；平台安装表单也基于本文件做字段校验。",
+  "type": "object",
+  "additionalProperties": true,
+  "definitions": {
+    "k8sQuantity": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?$",
+      "description": "Kubernetes 资源数量，例如 500m / 1 / 1Gi"
+    },
+    "jvmSize": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?[kmgtKMGT]?$",
+      "description": "JVM 堆大小，例如 2g / 2048m（k/m/g 均为 1024 进制）"
+    },
+    "resourceRequirements": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "limits": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "cpu": { "$ref": "#/definitions/k8sQuantity" },
+            "memory": { "$ref": "#/definitions/k8sQuantity" }
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "cpu": { "$ref": "#/definitions/k8sQuantity" },
+            "memory": { "$ref": "#/definitions/k8sQuantity" }
+          }
+        }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
+        "timeoutSeconds": { "type": "integer", "minimum": 1 },
+        "periodSeconds": { "type": "integer", "minimum": 1 },
+        "failureThreshold": { "type": "integer", "minimum": 1 },
+        "successThreshold": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "pullSecret": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" }
+      }
+    },
+    "envVar": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "value": { "type": "string" },
+        "valueFrom": { "type": "object" }
+      }
+    }
+  },
+  "properties": {
+    "architecture": {
+      "type": "string",
+      "enum": ["cluster", "standalone"],
+      "description": "部署模式：cluster = 集群（>=3 节点），standalone = 单机单实例"
+    },
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
+
+    "service": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "annotations": { "$ref": "#/definitions/labels" }
+      }
+    },
+
+    "image": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["repository", "tag"],
+      "properties": {
+        "registry": { "type": "string" },
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        },
+        "pullSecrets": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/pullSecret" }
+        }
+      }
+    },
+
+    "cluster": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "nodes": { "type": "integer", "minimum": 1, "maximum": 51 },
+        "useInitialMasterNodes": { "type": "boolean" },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["master", "data", "data_content", "data_hot", "data_warm", "data_cold", "data_frozen", "ingest", "ml", "remote_cluster_client", "transform", "voting_only"]
+          }
+        }
+      }
+    },
+
+    "security": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "password": {
+          "type": "string",
+          "description": "elastic 超级用户密码；留空自动生成。填了就要 >= 6 字符",
+          "anyOf": [
+            { "type": "string", "maxLength": 0 },
+            { "type": "string", "minLength": 6 }
+          ]
+        },
+        "existingSecret": { "type": "string" },
+        "existingSecretPasswordKey": { "type": "string", "minLength": 1 },
+        "keepSecretOnUninstall": { "type": "boolean" }
+      }
+    },
+
+    "tls": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "transport": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "verificationMode": {
+              "type": "string",
+              "enum": ["full", "certificate", "none"]
+            }
+          }
+        },
+        "http": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "existingSecret": { "type": "string" },
+        "selfSigned": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "validityDays": { "type": "integer", "minimum": 1, "maximum": 36500 },
+            "caCommonName": { "type": "string", "minLength": 1 },
+            "nodeCommonName": { "type": "string", "minLength": 1 },
+            "extraDnsNames": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "extraIpAddresses": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+
+    "jvm": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "heap": {
+          "anyOf": [
+            { "type": "string", "maxLength": 0 },
+            { "$ref": "#/definitions/jvmSize" }
+          ]
+        },
+        "heapRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "maxHeap": { "$ref": "#/definitions/jvmSize" },
+        "extraOptions": { "type": "string" }
+      }
+    },
+
+    "elasticsearch": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "transportPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "mlEnabled": { "type": "boolean" },
+        "geoipDownloader": { "type": "boolean" },
+        "config": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/envVar" }
+        }
+      }
+    },
+
+    "persistence": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mountPath": { "type": "string", "minLength": 1 },
+        "storageClass": { "type": "string" },
+        "autoDetect": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "prefer": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "accessModes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"]
+          }
+        },
+        "size": { "$ref": "#/definitions/k8sQuantity" },
+        "subPath": { "type": "string" }
+      }
+    },
+
+    "securityContext": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "runAsUser": { "type": "integer", "minimum": 0 },
+        "runAsGroup": { "type": "integer", "minimum": 0 },
+        "fsGroup": { "type": "integer", "minimum": 0 },
+        "runAsNonRoot": { "type": "boolean" }
+      }
+    },
+
+    "resources": { "$ref": "#/definitions/resourceRequirements" },
+
+    "probes": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "startup": { "$ref": "#/definitions/probe" },
+        "liveness": { "$ref": "#/definitions/probe" },
+        "readiness": { "$ref": "#/definitions/probe" }
+      }
+    },
+
+    "podAntiAffinity": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["soft", "hard"] }
+      }
+    },
+
+    "nodeSelector": { "$ref": "#/definitions/labels" },
+    "tolerations": { "type": "array", "items": { "type": "object" } },
+    "affinity": { "type": "object" },
+    "podAnnotations": { "$ref": "#/definitions/labels" },
+    "podLabels": { "$ref": "#/definitions/labels" },
+    "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0 },
+
+    "updateStrategy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "type": { "type": "string", "enum": ["RollingUpdate", "OnDelete"] }
+      }
+    },
+
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" },
+        "annotations": { "$ref": "#/definitions/labels" }
+      }
+    },
+
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minAvailable": {
+          "anyOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "pattern": "^[0-9]+%$" }
+          ]
+        }
+      }
+    },
+
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "waitTimeoutSeconds": { "type": "integer", "minimum": 0 },
+        "backoffLimit": { "type": "integer", "minimum": 0 },
+        "ttlSecondsAfterFinished": { "type": "integer", "minimum": 0 },
+        "resources": { "$ref": "#/definitions/resourceRequirements" }
+      }
+    }
+  }
+}

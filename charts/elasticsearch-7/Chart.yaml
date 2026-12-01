@@ -1,0 +1,26 @@
+apiVersion: v2
+name: elasticsearch-7
+description: |
+  Elasticsearch 7.17.29（国产信创基础镜像：统信 UOS Server 20 / 银河麒麟 V11），
+  一份 chart 支持两种部署模式：architecture=cluster（默认 3 节点，自动组集群）
+  与 architecture=standalone（单机单实例）。
+  JVM 堆按容器 memory limit 自动推算；默认开启密码认证；
+  集群间 TLS 可选，开启时由 chart 自动签发 100 年有效期的 CA 与节点证书。
+  支持 StorageClass 自动探测、values JSON Schema 校验、表单 descriptor，
+  以及卸载时 PVC / 配置 / Secret / 证书 / RBAC 全量回收。
+type: application
+version: 1.0.0
+appVersion: "7.17.29"
+kubeVersion: ">=1.24.0-0"
+keywords:
+  - elasticsearch
+  - search
+  - cluster
+  - standalone
+  - xpack
+  - tls
+home: https://github.com/blueapple168/docker-elasticsearch
+sources:
+  - https://github.com/blueapple168/docker-elasticsearch
+maintainers:
+  - name: blueapple
